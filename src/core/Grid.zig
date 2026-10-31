@@ -1122,6 +1122,14 @@ pub fn resize(self: *Grid, allocator: std.mem.Allocator, new_rows: u16, new_cols
         self.right_margin = 0;
         self.margins_enabled = false;
     }
+    // The main screen's margins are parked in alt_saved_* while alt is active
+    // and come back on leave. Clamp them with the same rule, or a resize while
+    // on alt would restore out-of-range margins.
+    if (self.alt_saved_right_margin > new_cols or self.alt_saved_left_margin >= new_cols) {
+        self.alt_saved_left_margin = 0;
+        self.alt_saved_right_margin = 0;
+        self.alt_saved_margins_enabled = false;
+    }
 
     // Move the cursors with the main screen's content, then clamp.
     if (self.on_alt_screen) {
@@ -2111,6 +2119,25 @@ test "write: narrow overwriting a wide glyph clears the orphaned trailer" {
     try std.testing.expectEqual(@as(u21, 'X'), grid.cellAtConst(0, 0).char);
     // The old trailer at col 1 must be re-blanked to a space, never left char=0.
     try std.testing.expectEqual(@as(u21, ' '), grid.cellAtConst(0, 1).char);
+}
+
+test "resize while on alt clamps the parked main-screen margins" {
+    const allocator = std.testing.allocator;
+    var grid = try Grid.init(allocator, 3, 80);
+    defer grid.deinit(allocator);
+
+    // Main screen has DECSLRM margins 10..70, parked while alt is active.
+    grid.left_margin = 9;
+    grid.right_margin = 70;
+    grid.margins_enabled = true;
+    try grid.switchToAltScreen(allocator);
+    try grid.resize(allocator, 3, 40);
+
+    // Leaving alt must not restore margins that no longer fit the grid.
+    grid.switchToMainScreen(allocator);
+    try std.testing.expect(grid.right_margin <= grid.cols);
+    try std.testing.expect(grid.left_margin < grid.cols);
+    try std.testing.expect(!grid.margins_enabled);
 }
 
 test "write: wide glyph wraps whole at the right margin, never split" {
