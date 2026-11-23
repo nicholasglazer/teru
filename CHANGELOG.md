@@ -82,6 +82,9 @@
   re-tile the panes; a new scratchpad no longer inherits a closed one's position; a shell
   exiting on another monitor's workspace no longer leaves a gap; and the bars
   no longer repaint or run their command widgets while a window is fullscreen.
+- **teruwm: dunst popups float in the top-right corner and leave focus
+  alone.** teruwm has no layer-shell, so dunst opens each popup as an
+  ordinary window, which took a tile and the keyboard focus.
 - **`teru --class NAME` sets the Wayland app_id,** so window rules match it
   under teruwm and other Wayland compositors.
 - **X11 without shared memory (ssh -X):** large windows are drawn instead of
