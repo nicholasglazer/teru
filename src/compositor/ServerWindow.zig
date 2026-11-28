@@ -68,6 +68,10 @@ pub fn setWorkspaceVisibility(self: *Server, ws: u8, visible: bool) void {
             setSlotVisible(self, slot, visible);
         }
     }
+    // Showing a workspace changes which X windows are on top without raising
+    // any of them; X stacking has to follow. Hiding needs nothing: hidden
+    // windows keep their place and the next show re-asserts the visible ones.
+    if (visible) Focus.syncXStacking(self);
 }
 
 // ── Float toggle ────────────────────────────────────────────
@@ -663,6 +667,11 @@ pub fn recomputeVisibility(self: *Server) void {
         const visible = outputShowing(self, ws) != null;
         setSlotVisible(self, slot, visible);
     }
+    // The visible set just changed (workspace switch, fullscreen, node move,
+    // output gone) and none of those raise a tiled window. Put the visible X
+    // windows above the hidden ones in X stacking, or Xwayland delivers their
+    // clicks to a hidden window that happens to sit higher.
+    Focus.syncXStacking(self);
 }
 
 fn setSlotVisible(self: *Server, slot: u16, visible: bool) void {
