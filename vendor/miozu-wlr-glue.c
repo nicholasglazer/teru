@@ -1189,25 +1189,6 @@ struct wlr_scene_node *miozu_scene_node_parent_node(struct wlr_scene_node *n) {
     return &n->parent->node;
 }
 
-/* Z-order walk over a scene tree's direct children, bottom to top.
- * wlr_scene_tree.children links wlr_scene_node.link with the bottom node at
- * children.next and the top node at children.prev (wlr_scene_node_raise_to_top
- * moves a node to children.prev), so following `next` climbs the stack.
- * first_child returns the bottom-most child, next_sibling the node directly
- * above; both return NULL when there is none. Used to mirror the scene order
- * of the visible Xwayland windows into X stacking. */
-struct wlr_scene_node *miozu_scene_tree_first_child(struct wlr_scene_tree *t) {
-    if (!t || wl_list_empty(&t->children)) return NULL;
-    struct wlr_scene_node *n = wl_container_of(t->children.next, n, link);
-    return n;
-}
-
-struct wlr_scene_node *miozu_scene_node_next_sibling(struct wlr_scene_node *n) {
-    if (!n || !n->parent || n->link.next == &n->parent->children) return NULL;
-    struct wlr_scene_node *above = wl_container_of(n->link.next, above, link);
-    return above;
-}
-
 /* ── idle_inhibit_v1 ─────────────────────────────────────────── */
 
 struct wl_signal *miozu_idle_inhibit_new_inhibitor(struct wlr_idle_inhibit_manager_v1 *m) {

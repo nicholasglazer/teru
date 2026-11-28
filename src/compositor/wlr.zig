@@ -247,11 +247,6 @@ pub extern "c" fn miozu_keyboard_num_keycodes(k: *wlr_keyboard) callconv(.c) usi
 pub extern "c" fn miozu_scene_node_is_buffer(n: *wlr_scene_node) callconv(.c) c_int;
 pub extern "c" fn miozu_scene_node_parent_node(n: *wlr_scene_node) callconv(.c) ?*wlr_scene_node;
 pub extern "c" fn miozu_scene_node_enabled(n: *wlr_scene_node) callconv(.c) bool;
-/// Z-order walk over a scene tree's direct children, bottom to top:
-/// `first_child` is the bottom-most child, `next_sibling` the node directly
-/// above; null at the end.
-pub extern "c" fn miozu_scene_tree_first_child(tree: *wlr_scene_tree) callconv(.c) ?*wlr_scene_node;
-pub extern "c" fn miozu_scene_node_next_sibling(n: *wlr_scene_node) callconv(.c) ?*wlr_scene_node;
 
 // ── wlroots cursor ────────────────────────────────────────────
 
