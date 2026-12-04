@@ -24,4 +24,5 @@ test {
     _ = @import("ServerInput.zig"); // foldKeysym / buildMods / dispatch tests
     _ = @import("ServerCursor.zig"); // zoomStepsForDiscrete (v120) test
     _ = @import("ServerDebounce.zig"); // pointer chatter guard state machine
+    _ = @import("Launcher.zig"); // case-insensitive app filter
 }

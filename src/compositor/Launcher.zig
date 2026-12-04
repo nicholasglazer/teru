@@ -238,9 +238,10 @@ fn updateFilter(self: *Launcher) void {
     }
 
     // Apps after — prefix matches, then substring matches (offset into the
-    // unified index space by command_count).
+    // unified index space by command_count). Both ignore case, so typing
+    // "telegram" finds an executable named "Telegram".
     for (0..self.count) |i| {
-        if (q.len == 0 or std.mem.startsWith(u8, self.entries[i], q)) {
+        if (q.len == 0 or std.ascii.startsWithIgnoreCase(self.entries[i], q)) {
             self.filtered[self.filtered_count] = @intCast(self.command_count + i);
             self.filtered_count += 1;
             if (self.filtered_count >= max_entries) return;
@@ -248,7 +249,7 @@ fn updateFilter(self: *Launcher) void {
     }
     if (q.len > 0) {
         for (0..self.count) |i| {
-            if (!std.mem.startsWith(u8, self.entries[i], q) and std.mem.find(u8, self.entries[i], q) != null) {
+            if (!std.ascii.startsWithIgnoreCase(self.entries[i], q) and icontains(self.entries[i], q)) {
                 self.filtered[self.filtered_count] = @intCast(self.command_count + i);
                 self.filtered_count += 1;
                 if (self.filtered_count >= max_entries) return;
@@ -371,3 +372,29 @@ const libc = struct {
     extern "c" fn closedir(dir: *anyopaque) callconv(.c) c_int;
     extern "c" fn readdir(dir: *anyopaque) callconv(.c) ?*DirEntry;
 };
+
+test "app filter ignores case, prefix matches rank before substring matches" {
+    const self = try std.testing.allocator.create(Launcher);
+    defer std.testing.allocator.destroy(self);
+    self.* = .{};
+    const names = [_][]const u8{ "Telegram", "foot", "telegram-cli", "xtelegram" };
+    for (names, 0..) |n, i| self.entries[i] = n;
+    self.count = names.len;
+
+    const q = "telegram";
+    @memcpy(self.query[0..q.len], q);
+    self.query_len = q.len;
+    self.updateFilter();
+
+    try std.testing.expectEqual(@as(u32, 3), self.filtered_count);
+    try std.testing.expectEqualStrings("Telegram", self.entries[self.filtered[0]]);
+    try std.testing.expectEqualStrings("telegram-cli", self.entries[self.filtered[1]]);
+    try std.testing.expectEqualStrings("xtelegram", self.entries[self.filtered[2]]);
+
+    const upper = "FOO";
+    @memcpy(self.query[0..upper.len], upper);
+    self.query_len = upper.len;
+    self.updateFilter();
+    try std.testing.expectEqual(@as(u32, 1), self.filtered_count);
+    try std.testing.expectEqualStrings("foot", self.entries[self.filtered[0]]);
+}
