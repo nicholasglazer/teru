@@ -55,6 +55,11 @@ filtered_count: u32 = 0,
 arena: [256 * 1024]u8 = undefined, // 256KB for all executable names
 arena_used: usize = 0,
 
+// Fingerprint of the $PATH directories at the last scan (see dirsSignature).
+// activate() rescans when it changes, so a program installed after the
+// compositor started shows up without a restart.
+path_sig: u64 = 0,
+
 pub fn init(self: *Launcher) void {
     self.count = 0;
     self.query_len = 0;
@@ -63,6 +68,47 @@ pub fn init(self: *Launcher) void {
     self.filtered_count = 0;
     self.arena_used = 0;
     self.scanPath();
+    self.path_sig = pathSignature();
+}
+
+/// Rescan $PATH if any of its directories changed since the last scan.
+/// Costs one statx per directory when nothing changed.
+fn rescanIfPathChanged(self: *Launcher) void {
+    const sig = pathSignature();
+    if (sig == self.path_sig) return;
+    self.count = 0;
+    self.arena_used = 0;
+    self.scanPath();
+    self.path_sig = sig;
+}
+
+fn pathSignature() u64 {
+    return dirsSignature(teru.compat.getenv("PATH") orelse "");
+}
+
+/// Hash of every directory name in a colon-separated list plus its
+/// modification time. Adding, removing or renaming an entry in a directory
+/// updates that directory's mtime, so the hash changes exactly when the set
+/// of executables may have changed. A directory that cannot be read
+/// contributes only its name.
+fn dirsSignature(dirs: []const u8) u64 {
+    const linux = std.os.linux;
+    var h = std.hash.Wyhash.init(0);
+    var it = std.mem.splitScalar(u8, dirs, ':');
+    while (it.next()) |dir| {
+        if (dir.len == 0) continue;
+        var buf: [4096]u8 = undefined;
+        if (dir.len >= buf.len) continue;
+        @memcpy(buf[0..dir.len], dir);
+        buf[dir.len] = 0;
+        h.update(dir);
+        var stx: linux.Statx = undefined;
+        const rc = linux.statx(linux.AT.FDCWD, @ptrCast(buf[0..dir.len :0]), 0, .{ .MTIME = true }, &stx);
+        if (linux.errno(rc) != .SUCCESS) continue;
+        h.update(std.mem.asBytes(&stx.mtime.sec));
+        h.update(std.mem.asBytes(&stx.mtime.nsec));
+    }
+    return h.final();
 }
 
 /// Scan $PATH directories for executables.
@@ -131,6 +177,7 @@ pub fn activate(self: *Launcher) void {
     self.query_len = 0;
     self.selected = 0;
     self.pending_action = null;
+    self.rescanIfPathChanged();
     self.updateFilter();
 }
 
@@ -397,4 +444,33 @@ test "app filter ignores case, prefix matches rank before substring matches" {
     self.updateFilter();
     try std.testing.expectEqual(@as(u32, 1), self.filtered_count);
     try std.testing.expectEqualStrings("foot", self.entries[self.filtered[0]]);
+}
+
+test "dirsSignature changes when a directory gains an entry" {
+    const linux = std.os.linux;
+    var name_buf: [64]u8 = undefined;
+    const dir_z = try std.fmt.bufPrint(&name_buf, "/tmp/teruwm-launcher-test-{d}\x00", .{linux.getpid()});
+    const dir: [:0]const u8 = dir_z[0 .. dir_z.len - 1 :0];
+    var file_buf: [80]u8 = undefined;
+    const file_z = try std.fmt.bufPrint(&file_buf, "{s}/prog\x00", .{dir});
+    const file: [:0]const u8 = file_z[0 .. file_z.len - 1 :0];
+    _ = linux.unlink(file);
+    _ = linux.rmdir(dir);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mkdir(dir, 0o700)));
+    defer _ = linux.rmdir(dir);
+
+    const before = dirsSignature(dir);
+    try std.testing.expectEqual(before, dirsSignature(dir));
+
+    // mtime comes from the kernel's coarse clock; step past one tick.
+    const pause: linux.timespec = .{ .sec = 0, .nsec = 30 * std.time.ns_per_ms };
+    _ = linux.nanosleep(&pause, null);
+    const fd = linux.open(file, .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o600);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(fd));
+    _ = linux.close(@intCast(fd));
+    defer _ = linux.unlink(file);
+
+    try std.testing.expect(dirsSignature(dir) != before);
+    // A missing directory is not an error and still hashes by name.
+    try std.testing.expect(dirsSignature("/nonexistent-teruwm-dir") != dirsSignature(""));
 }
