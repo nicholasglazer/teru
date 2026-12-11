@@ -145,20 +145,22 @@ pub fn enterFullscreen(self: *Server, target_id: u64) void {
     // terminals + xdg views on every output — no double loop.
     recomputeVisibility(self);
 
-    // Expand to fill the entire output (no bar, no gaps). For terminals we
-    // also resize the SW renderer framebuffer so the cell grid expands; for
-    // xdg/xwayland clients, applyRect sends the set_size/configure. Keyed on
-    // the target node's kind (not focused_terminal) so the client-request
-    // path fullscreens the right window even when focus is elsewhere.
+    // Expand to fill the entire output (no bar, no gaps). applyRect stores the
+    // rect and moves what draws the node, for every kind; xdg/xwayland
+    // clients also get their set_size/configure from it. A terminal used to
+    // be moved and resized here without the registry, which kept its tile
+    // rect, so every mouse report in a fullscreen pane was computed against
+    // the old tile. Terminals then resize the SW renderer framebuffer so the
+    // cell grid expands. Keyed on the target node's kind (not
+    // focused_terminal) so the client-request path fullscreens the right
+    // window even when focus is elsewhere.
     const dims_fs = activeOutputDims(self);
     const out_w: u32 = dims_fs.w;
     const out_h: u32 = dims_fs.h;
-    if (terminalPaneById(self, target_id)) |tp| {
-        tp.resize(out_w, out_h);
-        tp.setPosition(0, 0);
-    } else if (self.nodes.findById(target_id)) |slot| {
+    if (self.nodes.findById(target_id)) |slot| {
         self.nodes.applyRect(slot, 0, 0, out_w, out_h);
     }
+    if (terminalPaneById(self, target_id)) |tp| tp.resize(out_w, out_h);
 
     if (self.nodes.findById(target_id)) |slot| {
         // A fullscreen surface must not keep its tiled border rects — they'd

@@ -305,9 +305,11 @@ All identical. See `src/compositor/Server.zig:arrangeworkspace`.
 `Super+LeftClick` on a tiled pane: `Server.processCursorButton`
 detects the modifier, calls `nodeAtPoint(cx, cy)` to find the pane
 under the cursor, detaches it from the layout engine, marks
-`nodes.floating[slot] = true`, gives it a cursor-anchored rect, then
-sets `cursor_mode = .move` and stores the grab offset. Subsequent
-motion events translate the pane. Release returns to `.normal`.
+`nodes.floating[slot] = true`, keeps its tile rect (`autoFloatRect` in
+`ServerCursor.zig`: float in place), then sets `cursor_mode = .move` and
+stores the grab offset. Subsequent motion events translate the pane.
+Release returns to `.normal`. `Super+RightClick` does the same with
+`cursor_mode = .resize`, which resizes from the pane's top-left corner.
 
 The E2E test synthesizes this via `teruwm_test_drag` — the same code
 path a real mouse click takes.

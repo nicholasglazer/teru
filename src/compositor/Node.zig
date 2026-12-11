@@ -51,6 +51,12 @@ floating: [max_nodes]bool = @splat(false),
 
 // Cold path: touched only on render or surface interaction
 scene_tree: [max_nodes]?*wlr.wlr_scene_tree = @splat(null),
+// A terminal pane is drawn by its own wlr_scene_buffer, not by a tree in
+// scene_tree. Its node is registered here so that applyRect / applyPosition
+// move it together with pos_x / pos_y. When the two were separate stores, a
+// path that wrote one and not the other drew the pane in one place while
+// every mouse report was computed against the other.
+buffer_node: [max_nodes]?*wlr.wlr_scene_node = @splat(null),
 xdg_toplevel: [max_nodes]?*wlr.wlr_xdg_toplevel = @splat(null),
 // Populated for XWayland-backed nodes. When non-null, applyRect drives
 // wlr_xwayland_surface_configure instead of xdg_toplevel_set_size —
@@ -131,6 +137,7 @@ pub fn addSurface(self: *Node, allocator: std.mem.Allocator, id: u64, ws: u8, to
     self.xdg_toplevel[slot] = toplevel;
     self.xwayland_surface[slot] = null;
     self.scene_tree[slot] = tree;
+    self.buffer_node[slot] = null;
     self.xdg_view[slot] = view;
     self.pos_x[slot] = 0;
     self.pos_y[slot] = 0;
@@ -147,14 +154,17 @@ pub fn addSurface(self: *Node, allocator: std.mem.Allocator, id: u64, ws: u8, to
     return slot;
 }
 
-/// Register a terminal pane node. Returns the slot index.
-pub fn addTerminal(self: *Node, allocator: std.mem.Allocator, id: u64, ws: u8) ?u16 {
+/// Register a terminal pane node. Returns the slot index. `buffer_node` is
+/// the pane's scene-buffer node (null only in tests without a scene); every
+/// later position write moves it along with the registry.
+pub fn addTerminal(self: *Node, allocator: std.mem.Allocator, id: u64, ws: u8, buffer_node: ?*wlr.wlr_scene_node) ?u16 {
     const slot = self.findEmptySlot() orelse return null;
     self.kind[slot] = .terminal;
     self.node_id[slot] = id;
     self.workspace[slot] = ws;
     self.xdg_toplevel[slot] = null;
     self.scene_tree[slot] = null;
+    self.buffer_node[slot] = buffer_node;
     self.pos_x[slot] = 0;
     self.pos_y[slot] = 0;
     self.width[slot] = 0;
@@ -193,6 +203,7 @@ pub fn remove(self: *Node, id: u64) bool {
     self.kind[i] = .empty;
     self.node_id[i] = 0;
     self.scene_tree[i] = null;
+    self.buffer_node[i] = null;
     self.xdg_toplevel[i] = null;
     self.xwayland_surface[i] = null;
     self.xdg_view[i] = null;
@@ -327,12 +338,7 @@ pub fn applyRect(self: *Node, slot: u16, x: i32, y: i32, w: u32, h: u32) void {
     self.width[slot] = w;
     self.height[slot] = h;
 
-    // Position the wlr_scene_tree node (if it exists)
-    if (self.scene_tree[slot]) |tree| {
-        if (wlr.miozu_scene_tree_node(tree)) |node| {
-            wlr.wlr_scene_node_set_position(node, x, y);
-        }
-    }
+    self.positionDrawnNode(slot, x, y);
 
     // Resize the wayland client. XDG and XWayland take different calls;
     // we dispatch on whichever pointer was populated by addSurface.
@@ -364,11 +370,7 @@ pub fn applyPosition(self: *Node, slot: u16, x: i32, y: i32) void {
     self.pos_x[slot] = x;
     self.pos_y[slot] = y;
 
-    if (self.scene_tree[slot]) |tree| {
-        if (wlr.miozu_scene_tree_node(tree)) |node| {
-            wlr.wlr_scene_node_set_position(node, x, y);
-        }
-    }
+    self.positionDrawnNode(slot, x, y);
 
     if (self.kind[slot] == .wayland_surface) {
         if (self.xwayland_surface[slot]) |xw| {
@@ -381,6 +383,19 @@ pub fn applyPosition(self: *Node, slot: u16, x: i32, y: i32) void {
             wlr.wlr_xwayland_surface_configure(xw, xx, yy, ww, hh);
         }
     }
+}
+
+/// Move whatever draws `slot` to (x, y): a window's scene tree, or a
+/// terminal pane's scene buffer. applyRect and applyPosition are the only
+/// callers, so a node's drawn position changes only together with
+/// pos_x / pos_y. There is deliberately no other setter for a terminal's
+/// buffer position (TerminalPane has none).
+fn positionDrawnNode(self: *Node, slot: u16, x: i32, y: i32) void {
+    const node: ?*wlr.wlr_scene_node = if (self.scene_tree[slot]) |tree|
+        wlr.miozu_scene_tree_node(tree)
+    else
+        self.buffer_node[slot];
+    if (node) |n| wlr.wlr_scene_node_set_position(n, x, y);
 }
 
 /// Ensure the 4 border scene_rects exist for `slot` with the given
@@ -527,12 +542,12 @@ test "add and remove nodes" {
     defer reg.deinitIndex(std.testing.allocator);
     try std.testing.expectEqual(@as(u16, 0), reg.count);
 
-    const s1 = reg.addTerminal(std.testing.allocator, 100, 0).?;
+    const s1 = reg.addTerminal(std.testing.allocator, 100, 0, null).?;
     try std.testing.expectEqual(@as(u16, 1), reg.count);
     try std.testing.expectEqual(Kind.terminal, reg.kind[s1]);
     try std.testing.expectEqual(@as(u64, 100), reg.node_id[s1]);
 
-    const s2 = reg.addTerminal(std.testing.allocator, 200, 1).?;
+    const s2 = reg.addTerminal(std.testing.allocator, 200, 1, null).?;
     try std.testing.expectEqual(@as(u16, 2), reg.count);
 
     try std.testing.expect(reg.remove(100));
@@ -540,7 +555,7 @@ test "add and remove nodes" {
     try std.testing.expectEqual(Kind.empty, reg.kind[s1]);
 
     // Slot reuse
-    const s3 = reg.addTerminal(std.testing.allocator, 300, 0).?;
+    const s3 = reg.addTerminal(std.testing.allocator, 300, 0, null).?;
     try std.testing.expectEqual(s1, s3); // reuses freed slot
     _ = s2;
 }
@@ -548,8 +563,8 @@ test "add and remove nodes" {
 test "findById and findByToplevel" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
-    _ = reg.addTerminal(std.testing.allocator, 42, 0);
-    _ = reg.addTerminal(std.testing.allocator, 99, 1);
+    _ = reg.addTerminal(std.testing.allocator, 42, 0, null);
+    _ = reg.addTerminal(std.testing.allocator, 99, 1, null);
 
     try std.testing.expectEqual(@as(?u16, 0), reg.findById(42));
     try std.testing.expectEqual(@as(?u16, 1), reg.findById(99));
@@ -559,7 +574,7 @@ test "findById and findByToplevel" {
 test "applyRect stores position and size" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
-    const slot = reg.addTerminal(std.testing.allocator, 1, 0).?;
+    const slot = reg.addTerminal(std.testing.allocator, 1, 0, null).?;
     reg.applyRect(slot, 100, 200, 960, 540);
 
     try std.testing.expectEqual(@as(i32, 100), reg.pos_x[slot]);
@@ -568,12 +583,57 @@ test "applyRect stores position and size" {
     try std.testing.expectEqual(@as(u32, 540), reg.height[slot]);
 }
 
+test "a terminal's drawn position moves with every registry position write" {
+    // A real scene graph: the rect stands in for the pane's scene buffer
+    // (both are plain scene nodes for positioning). wlr_scene_node_coords is
+    // what wlroots draws from.
+    const scene = wlr.wlr_scene_create() orelse return error.SkipZigTest;
+    const root = wlr.miozu_scene_tree(scene).?;
+    defer wlr.wlr_scene_node_destroy(wlr.miozu_scene_tree_node(root).?);
+    const color: [4]f32 = .{ 0, 0, 0, 1 };
+    const buffer_node = wlr.miozu_scene_rect_node(wlr.wlr_scene_rect_create(root, 100, 50, &color).?);
+
+    var reg = Node{};
+    defer reg.deinitIndex(std.testing.allocator);
+    const slot = reg.addTerminal(std.testing.allocator, 7, 0, buffer_node).?;
+
+    const drawn = struct {
+        fn at(node: *wlr.wlr_scene_node) [2]c_int {
+            var x: c_int = -1;
+            var y: c_int = -1;
+            _ = wlr.wlr_scene_node_coords(node, &x, &y);
+            return .{ x, y };
+        }
+    }.at;
+
+    // Tiled arrange, then the Super+click float: the case where the registry
+    // used to move and the pane did not.
+    reg.applyRect(slot, 4, 24, 2552, 1552);
+    try std.testing.expectEqual([2]c_int{ 4, 24 }, drawn(buffer_node));
+    reg.applyRect(slot, 0, 670, 2552, 1552);
+    try std.testing.expectEqual([2]c_int{ 0, 670 }, drawn(buffer_node));
+    try std.testing.expectEqual([2]c_int{ reg.pos_x[slot], reg.pos_y[slot] }, drawn(buffer_node));
+
+    // Move drag.
+    reg.applyPosition(slot, 30, 40);
+    try std.testing.expectEqual([2]c_int{ 30, 40 }, drawn(buffer_node));
+
+    // A removed slot forgets the node, so a reused slot cannot move a
+    // buffer that belongs to a pane that is gone.
+    try std.testing.expect(reg.remove(7));
+    try std.testing.expectEqual(@as(?*wlr.wlr_scene_node, null), reg.buffer_node[slot]);
+    const reused = reg.addTerminal(std.testing.allocator, 8, 0, null).?;
+    try std.testing.expectEqual(slot, reused);
+    reg.applyRect(reused, 500, 500, 10, 10);
+    try std.testing.expectEqual([2]c_int{ 30, 40 }, drawn(buffer_node));
+}
+
 test "countInWorkspace" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
-    _ = reg.addTerminal(std.testing.allocator, 1, 0);
-    _ = reg.addTerminal(std.testing.allocator, 2, 0);
-    _ = reg.addTerminal(std.testing.allocator, 3, 1);
+    _ = reg.addTerminal(std.testing.allocator, 1, 0, null);
+    _ = reg.addTerminal(std.testing.allocator, 2, 0, null);
+    _ = reg.addTerminal(std.testing.allocator, 3, 1, null);
 
     try std.testing.expectEqual(@as(u16, 2), reg.countInWorkspace(0));
     try std.testing.expectEqual(@as(u16, 1), reg.countInWorkspace(1));
@@ -583,9 +643,9 @@ test "countInWorkspace" {
 test "setName and findByName" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
-    const s1 = reg.addTerminal(std.testing.allocator, 1, 0).?;
-    const s2 = reg.addTerminal(std.testing.allocator, 2, 0).?;
-    const s3 = reg.addTerminal(std.testing.allocator, 3, 1).?;
+    const s1 = reg.addTerminal(std.testing.allocator, 1, 0, null).?;
+    const s2 = reg.addTerminal(std.testing.allocator, 2, 0, null).?;
+    const s3 = reg.addTerminal(std.testing.allocator, 3, 1, null).?;
 
     reg.setName(s1, "editor");
     reg.setName(s2, "terminal");
@@ -613,17 +673,17 @@ test "max capacity" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
     for (0..max_nodes) |i| {
-        try std.testing.expect(reg.addTerminal(std.testing.allocator, @intCast(i), 0) != null);
+        try std.testing.expect(reg.addTerminal(std.testing.allocator, @intCast(i), 0, null) != null);
     }
     try std.testing.expectEqual(@as(u16, max_nodes), reg.count);
-    try std.testing.expectEqual(@as(?u16, null), reg.addTerminal(std.testing.allocator, 999, 0));
+    try std.testing.expectEqual(@as(?u16, null), reg.addTerminal(std.testing.allocator, 999, 0, null));
 }
 
 test "scratchpad — setScratchpad / findByScratchpad / isHidden" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
-    const s1 = reg.addTerminal(std.testing.allocator, 1, 0).?;
-    const s2 = reg.addTerminal(std.testing.allocator, 2, 0).?;
+    const s1 = reg.addTerminal(std.testing.allocator, 1, 0, null).?;
+    const s2 = reg.addTerminal(std.testing.allocator, 2, 0, null).?;
     _ = s2;
 
     // Untagged slot — not findable as a scratchpad.
@@ -647,7 +707,7 @@ test "scratchpad — setScratchpad / findByScratchpad / isHidden" {
 test "scratchpad — truncates long names" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
-    const s = reg.addTerminal(std.testing.allocator, 1, 0).?;
+    const s = reg.addTerminal(std.testing.allocator, 1, 0, null).?;
     const too_long = "abcdefghijklmnopqrstuvwxyz";
     reg.setScratchpad(s, too_long);
     // 15-char truncation (16 bytes w/ null).
@@ -658,9 +718,9 @@ test "scratchpad — truncates long names" {
 test "urgent — per-ws count stays coherent under mark/clear/move/remove" {
     var reg = Node{};
     defer reg.deinitIndex(std.testing.allocator);
-    const a = reg.addTerminal(std.testing.allocator, 1, 3).?;
-    const b = reg.addTerminal(std.testing.allocator, 2, 3).?;
-    const c = reg.addTerminal(std.testing.allocator, 3, 5).?;
+    const a = reg.addTerminal(std.testing.allocator, 1, 3, null).?;
+    const b = reg.addTerminal(std.testing.allocator, 2, 3, null).?;
+    const c = reg.addTerminal(std.testing.allocator, 3, 5, null).?;
     try std.testing.expect(!reg.anyUrgentOnWorkspace(3));
     try std.testing.expect(!reg.anyUrgentOnWorkspace(5));
 

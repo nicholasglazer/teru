@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **teruwm: clicks and selections in a terminal pane landed rows away from
+  the pointer** after `$mod+Click` on a tiled pane. A terminal pane's
+  position was kept in two places, the window registry and the pane's own
+  scene buffer, and the click that floats a tiled pane moved only the
+  registry. The pane stayed drawn at its tile while mouse reports to the
+  program (Claude Code, vim, htop), drag-select and the wheel were computed
+  from the registry position, so a click near the bottom of a full-screen
+  pane reported a cell about 40 rows higher. The first motion of a later
+  `$mod`+drag made the pane jump. `$mod+Right-click` resize had the same
+  fault, and so did fullscreen, where reports were off by the bar's height.
+  The registry now moves the pane's scene buffer itself, and pointer
+  positions are converted from where the pane is drawn.
+  Visible change: `$mod+Click` and `$mod+Right-click` on a tiled pane or
+  window now float it in place, at its tile position and size. It used to be
+  centred on the cursor and clamped only at the left and top edges, so a
+  click low or right in a large tile placed most of it off the screen. A move
+  now starts from where the pointer grabbed the pane, and a resize grows or
+  shrinks it from the tile's own top-left corner.
+
 ## 0.16.0 — 2026-11-21
 
 Text in any script, a first usable window on Windows, VR station mode in the

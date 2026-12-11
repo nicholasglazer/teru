@@ -89,12 +89,10 @@ pub fn arrangeWorkspace(server: *Server, ws_index: u8) void {
                 const already = server.nodes.pos_x[slot] == 0 and server.nodes.pos_y[slot] == 0 and
                     server.nodes.width[slot] == fw and server.nodes.height[slot] == fh;
                 if (!already) {
+                    // applyRect also moves a terminal's scene buffer.
                     server.nodes.applyRect(slot, 0, 0, fw, fh);
                     if (server.nodes.kind[slot] == .terminal) {
-                        if (server.terminalPaneById(nid)) |tp| {
-                            tp.resize(fw, fh);
-                            tp.setPosition(0, 0);
-                        }
+                        if (server.terminalPaneById(nid)) |tp| tp.resize(fw, fh);
                     }
                 }
                 // A fullscreen surface must not keep its tile-geometry
@@ -109,12 +107,13 @@ pub fn arrangeWorkspace(server: *Server, ws_index: u8) void {
             const gu16: u16 = @intCast(g);
             const rw: u16 = if (rects[i].width > gu16) rects[i].width - gu16 else rects[i].width;
             const rh: u16 = if (rects[i].height > gu16) rects[i].height - gu16 else rects[i].height;
+            // Stores the rect and moves what draws the node (a window's scene
+            // tree or a terminal's scene buffer) in one call.
             server.nodes.applyRect(slot, rx, ry, rw, rh);
 
             if (server.nodes.kind[slot] == .terminal) {
                 if (server.terminalPaneById(nid)) |tp| {
                     tp.resize(rw, rh);
-                    tp.setPosition(rx, ry);
                     // Force repaint so smart-border state (count change,
                     // solo ↔ shared) gets reflected even when the rect
                     // didn't change. Full-grid dirty is intentional —
@@ -179,40 +178,41 @@ pub fn arrangeWorkspaceSmooth(server: *Server, ws_index: u8) void {
 
     for (node_ids, 0..) |nid, i| {
         if (i >= rects.len) break;
+        const slot = server.nodes.findById(nid) orelse continue;
 
         // Keep the fullscreen node pinned to the whole output here too (a border
         // drag runs this path); mirrors arrangeWorkspace so the two never
         // disagree about the fullscreen window's geometry.
         const is_fullscreen_node = if (server.fullscreen_node) |fs| fs == nid else false;
+        var rx: i32 = 0;
+        var ry: i32 = 0;
+        var rw: u16 = undefined;
+        var rh: u16 = undefined;
         if (is_fullscreen_node) {
             const d = server.activeOutputDims();
-            const fw: u16 = @intCast(d.w);
-            const fh: u16 = @intCast(d.h);
+            rw = @intCast(d.w);
+            rh = @intCast(d.h);
+        } else {
+            rx = rects[i].x + hg;
+            ry = rects[i].y + hg;
+            const gu16: u16 = @intCast(g);
+            rw = if (rects[i].width > gu16) rects[i].width - gu16 else rects[i].width;
+            rh = if (rects[i].height > gu16) rects[i].height - gu16 else rects[i].height;
+        }
+
+        if (server.nodes.kind[slot] == .terminal) {
+            // applyRect stores the rect and moves the pane's scene buffer
+            // with it (a terminal has no client to configure). The grid keeps
+            // its size until arrangeWorkspace runs on release; until then the
+            // buffer is only scaled.
+            server.nodes.applyRect(slot, rx, ry, rw, rh);
             if (server.terminalPaneById(nid)) |tp| {
-                tp.setPosition(0, 0);
-                wlr.wlr_scene_buffer_set_dest_size(tp.scene_buffer, fw, fh);
+                wlr.wlr_scene_buffer_set_dest_size(tp.scene_buffer, rw, rh);
             }
-            if (server.nodes.findById(nid)) |slot| {
-                server.nodes.pos_x[slot] = 0;
-                server.nodes.pos_y[slot] = 0;
-                server.nodes.width[slot] = fw;
-                server.nodes.height[slot] = fh;
-            }
-            continue;
-        }
-
-        const rx = rects[i].x + hg;
-        const ry = rects[i].y + hg;
-        const gu16: u16 = @intCast(g);
-        const rw: u16 = if (rects[i].width > gu16) rects[i].width - gu16 else rects[i].width;
-        const rh: u16 = if (rects[i].height > gu16) rects[i].height - gu16 else rects[i].height;
-
-        if (server.terminalPaneById(nid)) |tp| {
-            tp.setPosition(rx, ry);
-            wlr.wlr_scene_buffer_set_dest_size(tp.scene_buffer, @intCast(rw), @intCast(rh));
-        }
-
-        if (server.nodes.findById(nid)) |slot| {
+        } else {
+            // Wayland windows: registry only during the drag. Their scene tree
+            // and client size follow on release, when arrangeWorkspace runs
+            // applyRect.
             server.nodes.pos_x[slot] = rx;
             server.nodes.pos_y[slot] = ry;
             server.nodes.width[slot] = rw;

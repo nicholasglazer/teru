@@ -238,7 +238,7 @@ pub fn create(server: *Server, ws: u8, rows: u16, cols: u16) ?*TerminalPane {
 pub fn createWithSpawn(server: *Server, ws: u8, rows: u16, cols: u16, spawn_config: Pane.SpawnConfig) ?*TerminalPane {
     const tp = initWithSpawn(server, rows, cols, spawn_config) orelse return null;
 
-    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws);
+    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws, wlr.miozu_scene_buffer_node(tp.scene_buffer));
     server.layout_engine.workspaces[ws].addNode(server.zig_allocator, tp.node_id) catch return null;
 
     // Auto-name: "term-{ws}-{id}"
@@ -329,7 +329,7 @@ pub fn createRestored(server: *Server, ws: u8, pane: *Pane) ?*TerminalPane {
     }
 
     // Register with node registry and workspace
-    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws);
+    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws, wlr.miozu_scene_buffer_node(tp.scene_buffer));
     server.layout_engine.workspaces[ws].addNode(server.zig_allocator, tp.node_id) catch {};
 
     // Auto-name restored pane
@@ -934,10 +934,24 @@ pub fn reparent(self: *TerminalPane, new_parent: *wlr.wlr_scene_tree) void {
     }
 }
 
-pub fn setPosition(self: *TerminalPane, x: i32, y: i32) void {
+// There is no setPosition here on purpose. The pane's buffer node is
+// registered in the node registry (Node.addTerminal), and Node.applyRect /
+// Node.applyPosition move it together with pos_x / pos_y. A separate setter
+// let a path move one store without the other: the pane was drawn at its tile
+// while mouse reports were computed from where the registry said it was.
+
+/// Top-left of the pane as wlroots draws it: the scene buffer's layout
+/// coordinates. Pointer-to-cell conversion reads this, the position the
+/// renderer uses, rather than a copy of it.
+pub fn drawnOrigin(self: *const TerminalPane) struct { x: i32, y: i32 } {
     if (wlr.miozu_scene_buffer_node(self.scene_buffer)) |node| {
-        wlr.wlr_scene_node_set_position(node, x, y);
+        var x: c_int = 0;
+        var y: c_int = 0;
+        _ = wlr.wlr_scene_node_coords(node, &x, &y);
+        return .{ .x = x, .y = y };
     }
+    const slot = self.server.nodes.findById(self.node_id) orelse return .{ .x = 0, .y = 0 };
+    return .{ .x = self.server.nodes.pos_x[slot], .y = self.server.nodes.pos_y[slot] };
 }
 
 /// Raise the pane's scene buffer to the top of its parent tree. Focus

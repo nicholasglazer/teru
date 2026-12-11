@@ -16,6 +16,7 @@ const wlr = @import("wlr.zig");
 const Server = @import("Server.zig");
 const TerminalPane = @import("TerminalPane.zig");
 const ServerFont = @import("ServerFont.zig");
+const ServerCursor = @import("ServerCursor.zig");
 const NodeRegistry = @import("Node.zig");
 const KeysOsd = @import("KeysOsd.zig");
 const klava = @import("klava");
@@ -1073,9 +1074,16 @@ fn toolTestDrag(self: *WmMcpServer, from_x: i32, from_y: i32, to_x: i32, to_y: i
     // Ozone "deferred press" drop).
     srv.processCursorButton(button, 1, t_press, super_held);
 
-    // Phase 3: warp to destination, fire motion so drag tracks.
-    wlr.wlr_cursor_warp_closest(srv.cursor, null, @floatFromInt(to_x), @floatFromInt(to_y));
-    srv.processCursorMotion(t_drag);
+    // Phase 3: warp to destination, fire motion so drag tracks. A
+    // zero-length drag is a click, and a pointer that did not move reports
+    // no motion, so none is sent. The motion would run the move-grab path,
+    // which re-positions the grabbed window and hides whatever state the
+    // press alone left (a Super+click that floats a tiled pane without
+    // moving the mouse is that case).
+    if (to_x != from_x or to_y != from_y) {
+        wlr.wlr_cursor_warp_closest(srv.cursor, null, @floatFromInt(to_x), @floatFromInt(to_y));
+        srv.processCursorMotion(t_drag);
+    }
 
     // Phase 4: button release at t_release — realistic down-up interval.
     srv.processCursorButton(button, 0, t_release, super_held);
@@ -1373,23 +1381,6 @@ fn ctrlLetterSlice(c: u8) []const u8 {
     return ctrl_letters[@as(usize, c - 'a')][0..1];
 }
 
-/// Pane-local cell under output-global (x, y). Mirrors ServerCursor.paneLocalCell
-/// (private there); a wheel report wants the cell so an app scrolls the region
-/// under the cursor rather than a fixed corner.
-fn mcpPaneCell(srv: anytype, tp: anytype, x: i32, y: i32) struct { row: u16, col: u16 } {
-    const slot = srv.nodes.findById(tp.node_id) orelse return .{ .row = 0, .col = 0 };
-    const pane_x: i32 = srv.nodes.pos_x[slot];
-    const pane_y: i32 = srv.nodes.pos_y[slot];
-    const pad: i32 = @intCast(tp.renderer.padding);
-    const cw: i32 = @intCast(tp.renderer.cell_width);
-    const ch: i32 = @intCast(tp.renderer.cell_height);
-    const max_col: i32 = @as(i32, @intCast(tp.pane.grid.cols)) - 1;
-    const max_row: i32 = @as(i32, @intCast(tp.pane.grid.rows)) - 1;
-    const col: u16 = @intCast(@max(0, @min(@divTrunc(@max(0, x - pane_x - pad), @max(1, cw)), max_col)));
-    const row: u16 = @intCast(@max(0, @min(@divTrunc(@max(0, y - pane_y - pad), @max(1, ch)), max_row)));
-    return .{ .row = row, .col = col };
-}
-
 fn toolScroll(self: *WmMcpServer, x: i32, y: i32, dy: i32, buf: []u8, id: ?[]const u8) []const u8 {
     const srv = self.server;
     const ms_now = monotonicMs();
@@ -1410,7 +1401,8 @@ fn toolScroll(self: *WmMcpServer, x: i32, y: i32, dy: i32, buf: []u8, id: ?[]con
         // for a full-screen app, so scrolling it here would be a no-op — the
         // report is the only thing that reaches the app.
         if (tp.pane.vt.mouse_tracking != .none) {
-            const rc = mcpPaneCell(srv, tp, x, y);
+            // Same conversion as the physical wheel: from where the pane is drawn.
+            const rc = ServerCursor.paneLocalCell(tp, @floatFromInt(x), @floatFromInt(y));
             const up = dy < 0; // dy<0 = scroll up = toward older content
             const notches: u32 = @intCast(@max(@as(i64, 1), @divTrunc(@as(i64, @intCast(@abs(dy))), 15)));
             var i: u32 = 0;

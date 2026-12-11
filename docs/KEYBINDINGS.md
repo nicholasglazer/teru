@@ -431,9 +431,9 @@ Both are rebindable via `copy:selection` / `paste:clipboard` in
 | `Shift+Click` | Open URL under cursor |
 | `Shift+Hover` | Underline URL under cursor |
 | Drag pane border | Resize master ratio (teruwm) |
-| `$mod+Click` drag on **tiled** pane | Detach from layout → becomes floating under the cursor (teruwm) |
+| `$mod+Click` (or drag) on **tiled** pane | Detach from layout → floats in place, at its tile position and size; a drag then moves it from where you grabbed it (teruwm) |
 | `$mod+Click` drag on floating | Move floating window (teruwm) |
-| `$mod+Right-click` drag | Resize floating window (teruwm) |
+| `$mod+Right-click` drag | Resize floating window from its top-left corner; on a **tiled** pane it floats it in place first (teruwm) |
 | Wheel | Smooth pixel scroll |
 
 **Smart borders** *(since v0.4.13)* — teruwm hides the focus outline when

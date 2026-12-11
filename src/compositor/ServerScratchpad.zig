@@ -259,6 +259,8 @@ fn show(server: *Server, slot: u16, ws: u8) void {
         rememberedRect(server, slot)
     else
         rectForName(server, name);
+    // Also positions a terminal's scene buffer; the reparent below keeps
+    // that position (the hidden tree sits at the root's origin).
     server.nodes.applyRect(slot, rect.x, rect.y, rect.w, rect.h);
 
     if (server.nodes.kind[slot] == .terminal) {
@@ -269,7 +271,6 @@ fn show(server: *Server, slot: u16, ws: u8) void {
             }
             tp.setVisible(true);
             tp.resize(rect.w, rect.h);
-            tp.setPosition(rect.x, rect.y);
             focusScratchpad(server, tp);
             tp.render();
         }
@@ -347,7 +348,7 @@ fn spawn(server: *Server, name: []const u8, ws: u8) ?u16 {
 
     const tp = TerminalPane.createFloating(server, rows, cols, cfg) orelse return null;
 
-    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws) orelse {
+    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws, wlr.miozu_scene_buffer_node(tp.scene_buffer)) orelse {
         tp.deinit(server.zig_allocator);
         server.zig_allocator.destroy(tp);
         return null;
@@ -358,7 +359,6 @@ fn spawn(server: *Server, name: []const u8, ws: u8) ?u16 {
     const auto_name = std.fmt.bufPrint(&auto_name_buf, "scratch-{s}", .{name}) catch "scratch";
     server.nodes.setName(slot, auto_name);
 
-    tp.setPosition(rect.x, rect.y);
     server.nodes.applyRect(slot, rect.x, rect.y, rect.w, rect.h);
 
     // Register for PTY read polling.
