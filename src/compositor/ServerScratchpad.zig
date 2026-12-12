@@ -18,6 +18,7 @@ const Server = @import("Server.zig");
 const TerminalPane = @import("TerminalPane.zig");
 const NodeRegistry = @import("Node.zig");
 const Focus = @import("ServerFocus.zig");
+const Layout = @import("ServerLayout.zig");
 const wlr = @import("wlr.zig");
 const Pane = teru.Pane;
 
@@ -247,6 +248,10 @@ fn focusScratchpad(server: *Server, tp: *TerminalPane) void {
 /// Reparents the scene buffer back into the scene root if it was
 /// parked — see hide() for why we can't just rely on set_enabled.
 fn show(server: *Server, slot: u16, ws: u8) void {
+    // A scratchpad that was sunk into the tiling is a float again once it is
+    // summoned: it leaves the tiling list it sat in, or that workspace keeps
+    // an empty tile for it.
+    _ = Layout.leaveTiling(server, slot);
     server.nodes.moveSlotToWorkspace(slot, ws);
     // Look up per-name rect: fraction-of-output-size, evaluated at
     // every show() so multi-monitor + resolution change Just Work.
@@ -286,6 +291,8 @@ fn show(server: *Server, slot: u16, ws: u8) void {
 /// propagation, so the eDP-1 panel kept showing the last frame until
 /// something else forced a repaint.
 fn hide(server: *Server, slot: u16) void {
+    // Same as show(): a sunk scratchpad leaves the tiling when it is parked.
+    _ = Layout.leaveTiling(server, slot);
     server.nodes.moveSlotToWorkspace(slot, NodeRegistry.HIDDEN_WS);
     if (server.nodes.kind[slot] == .terminal) {
         const nid = server.nodes.node_id[slot];

@@ -239,6 +239,30 @@ pub fn sinkFocused(server: *Server) void {
     arrangeWorkspace(server, server.layout_engine.active_workspace);
 }
 
+/// Take a tiled node out of the tiling and mark it floating. Returns false
+/// when it was floating already.
+///
+/// The node is dropped from every workspace's tiling list, not only the
+/// active one's. A scratchpad that was sunk into the tiling (Mod+S) is hidden
+/// and summoned by moving its registry workspace alone, so the list that
+/// still named it kept an empty tile for a pane that was parked or shown as a
+/// float somewhere else. Each workspace that held it is arranged again, and
+/// the tile border frame is destroyed: outside the list no arrange pass would
+/// ever touch it again.
+pub fn leaveTiling(server: *Server, slot: u16) bool {
+    if (server.nodes.kind[slot] == .empty) return false;
+    if (server.nodes.floating[slot]) return false;
+    const nid = server.nodes.node_id[slot];
+    server.nodes.floating[slot] = true;
+    server.nodes.setBorder(slot, 0, 0);
+    for (&server.layout_engine.workspaces, 0..) |*ws, i| {
+        if (std.mem.indexOfScalar(u64, ws.node_ids.items, nid) == null) continue;
+        ws.removeNode(nid);
+        arrangeWorkspace(server, @intCast(i));
+    }
+    return true;
+}
+
 /// Sink every floating node on the active workspace back into tiling.
 /// Skips scratchpads (they live outside the tiled node list).
 pub fn sinkAllOnActiveWorkspace(server: *Server) void {

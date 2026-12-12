@@ -18,6 +18,9 @@ What it covers, on one terminal pane whose program turns on SGR mouse tracking
   - Super+right-drag (resize) on the tiled pane: the top-left corner stays at
     the tile's, the size changes by the drag delta, and the same checks;
   - fullscreen on the tiled pane: the same checks.
+  - a scratchpad sunk into the tiling (Mod+S), then hidden, summoned on
+    another workspace, or dragged out: the workspace's tiling list drops it,
+    so no empty tile is left behind.
 
 Where the pane is drawn is measured from the scene graph, never from the
 registry: teruwm_click reports `hit` from wlroots' scene hit test, and a
@@ -455,6 +458,60 @@ def main():
         mcp.call("teruwm_scratchpad", {"name": "fdtest"})  # show again
         time.sleep(0.4)
         check_drawn("D scratchpad shown again", sp)
+
+        # ── D2: a scratchpad sunk into the tiling leaves it again ───────
+        # Mod+S puts the scratchpad in the workspace's tiling list. Hiding
+        # it, summoning it on another workspace and dragging it out all make
+        # it a float again; the list must drop it each time, or the workspace
+        # keeps an empty tile.
+        other = (ws + 1) % 9
+
+        def tile_is_whole():
+            r = pane.rect()
+            return (r["x"], r["y"], r["w"], r["h"]) == \
+                (tile["x"], tile["y"], tile["w"], tile["h"])
+
+        def sink(tag):
+            mcp.call("teruwm_switch_workspace", {"workspace": ws})
+            time.sleep(0.2)
+            if sp.rect()["workspace"] != ws:
+                mcp.call("teruwm_scratchpad", {"name": "fdtest"})
+                time.sleep(0.4)
+            mcp.call("teruwm_focus_window", {"node_id": sp.nid})
+            mcp.call("teruwm_test_key", {"action": "float_toggle"})
+            time.sleep(0.4)
+            n = tiled_count()
+            assert n == 2 and not tile_is_whole(), \
+                "%s: the scratchpad did not sink (tiled %d)" % (tag, n)
+
+        def left_tiling(tag):
+            time.sleep(0.4)
+            n = tiled_count()
+            report("%s: the workspace has its one tile at full size" % tag,
+                   n == 1 and tile_is_whole(),
+                   "tiled %d, tile rect %s" % (n, tuple(pane.rect()[k] for k in "xywh")))
+
+        sink("D2 hide")
+        mcp.call("teruwm_scratchpad", {"name": "fdtest"})  # hide
+        left_tiling("D2 sunk scratchpad hidden")
+        mcp.call("teruwm_scratchpad", {"name": "fdtest"})  # show: a float
+        left_tiling("D2 shown again")
+        check_drawn("D2 shown again", sp)
+
+        sink("D2 summon")
+        mcp.call("teruwm_switch_workspace", {"workspace": other})
+        time.sleep(0.2)
+        mcp.call("teruwm_scratchpad", {"name": "fdtest"})  # follow-me
+        left_tiling("D2 sunk scratchpad summoned on another workspace")
+
+        sink("D2 drag")
+        r = sp.rect()
+        gx, gy = r["x"] + r["w"] // 2, r["y"] + r["h"] // 2
+        mcp.call("teruwm_test_drag", {"from_x": gx, "from_y": gy,
+                                      "to_x": gx + cw, "to_y": gy + ch,
+                                      "super": True, "button": BTN_LEFT})
+        left_tiling("D2 sunk scratchpad dragged out")
+        check_drawn("D2 dragged out", sp)
 
         # ── E: hot restart re-creates both panes from the restart blob ──
         # The new image re-registers each pane; a pane whose buffer is not

@@ -35,6 +35,7 @@ const ServerDebounce = @import("ServerDebounce.zig");
 const Scratchpad = @import("ServerScratchpad.zig");
 const XdgView = @import("XdgView.zig");
 const Focus = @import("ServerFocus.zig");
+const Layout = @import("ServerLayout.zig");
 const ServerClipboard = @import("ServerClipboard.zig");
 
 // ── Signal handlers ──────────────────────────────────────────
@@ -646,20 +647,17 @@ fn tryBeginFloatDrag(server: *Server, button: u32, cx: f64, cy: f64) bool {
             dims.h,
         );
 
-        server.nodes.floating[slot] = true;
-        server.layout_engine.workspaces[server.layout_engine.active_workspace].removeNode(nid);
+        // Out of the tiling list of whichever workspace holds it (not
+        // only the active one), border frame destroyed, the rest re-tiled.
+        _ = Layout.leaveTiling(server, slot);
         // Moves what draws the node, a terminal's scene buffer included. For
         // a terminal it used to move only the registry, so the pane stayed
         // drawn at its tile while every mouse report was computed from the
         // float position.
         server.nodes.applyRect(slot, r.x, r.y, r.w, r.h);
-        // Leaving the tiling list: destroy the tile-geometry border frame,
-        // or it survives as orphaned rects that arrange never touches again.
-        server.nodes.setBorder(slot, 0, 0);
         if (server.nodes.kind[slot] == .terminal) {
             if (server.terminalPaneById(nid)) |tp| tp.resize(r.w, r.h);
         }
-        server.arrangeworkspace(server.layout_engine.active_workspace);
     }
 
     if (button == 272) { // BTN_LEFT: move

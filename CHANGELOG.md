@@ -22,6 +22,13 @@
   click low or right in a large tile placed most of it off the screen. A move
   now starts from where the pointer grabbed the pane, and a resize grows or
   shrinks it from the tile's own top-left corner.
+- **teruwm: a scratchpad tiled with `$mod+S` left an empty tile behind.**
+  Sinking a scratchpad puts it in the workspace's tiling list. Hiding it with
+  its key, or summoning it on another workspace, moved it without taking it
+  out of that list, so the workspace kept a blank slot and its other panes
+  could not use the full width. A drag started on another workspace had the
+  same fault. A sunk scratchpad now leaves the tiling whenever it is hidden,
+  summoned or dragged out, and becomes a floating scratchpad again.
 
 ## 0.16.0 — 2026-11-21
 
