@@ -59,6 +59,18 @@ split_node_count: u16 = 0,
 split_root: ?u16 = null, // index into split_nodes, null = empty tree
 active_node: ?u64 = null, // active pane ID for tree operations
 
+// User-assigned display label (status-bar right-click rename). Owned inline —
+// NOT a slice like `name`, because the workspace array lives inside
+// LayoutEngine inside Multiplexer, so a self-slice would dangle the moment any
+// of those moved. Empty means "unnamed": render the digit.
+label_buf: [max_label]u8 = undefined,
+label_len: u8 = 0,
+
+/// Longest label the wire format and the status bar will carry. One byte of
+/// length prefix bounds it to 255; 16 is what fits in a bar slot without
+/// crowding out the other workspaces.
+pub const max_label: usize = 16;
+
 // ── Init / Deinit ──────────────────────────────────────────────
 
 pub fn init(name: []const u8) Workspace {
@@ -71,6 +83,22 @@ pub fn init(name: []const u8) Workspace {
 
 pub fn deinit(self: *Workspace, allocator: Allocator) void {
     self.node_ids.deinit(allocator);
+}
+
+// ── Display label ──────────────────────────────────────────────
+
+/// Set (or clear, with an empty slice) the user-visible label. Oversize input
+/// is truncated rather than rejected: a rename typed at the bar should always
+/// take, and the prompt already caps input at `max_label`.
+pub fn setLabel(self: *Workspace, text: []const u8) void {
+    const n = @min(text.len, max_label);
+    @memcpy(self.label_buf[0..n], text[0..n]);
+    self.label_len = @intCast(n);
+}
+
+/// The label, or an empty slice when unnamed (caller renders the digit).
+pub fn label(self: *const Workspace) []const u8 {
+    return self.label_buf[0..self.label_len];
 }
 
 // ── Layout list ────────────────────────────────────────────────
@@ -1208,4 +1236,19 @@ test "autoSelect still adapts for a workspace the user never touched" {
     try t.expectEqual(Layout.master_stack, ws.layout);
     for (3..6) |i| try ws.addNode(a, @intCast(i));
     try t.expectEqual(Layout.grid, ws.layout);
+}
+
+test "Workspace: label set, clear, and truncation" {
+    var ws = Workspace.init("1");
+    defer ws.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 0), ws.label().len);
+    ws.setLabel("code");
+    try std.testing.expectEqualStrings("code", ws.label());
+    // Empty clears it back to unnamed — the only way to drop a label.
+    ws.setLabel("");
+    try std.testing.expectEqual(@as(usize, 0), ws.label().len);
+    // Oversize truncates rather than being rejected.
+    ws.setLabel("aaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    try std.testing.expectEqual(max_label, ws.label().len);
 }

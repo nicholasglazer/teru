@@ -15,6 +15,7 @@ const log = @import("../log.zig");
 const LeaderKey = @import("../config/LeaderKey.zig");
 const Keybinds = @import("../config/Keybinds.zig");
 const MuxLeader = @import("MuxLeader.zig");
+const Workspace = @import("../tiling/Workspace.zig");
 
 pub const Action = union(enum) {
     /// Raw bytes to forward to daemon as active_input
@@ -27,6 +28,15 @@ pub const Action = union(enum) {
     move_to_workspace: u8,
     /// Mouse click at (col, row) — 0-indexed, relative to TUI screen
     mouse_click: struct { col: u16, row: u16, button: u8, release: bool },
+    /// Copy the client-side mouse selection to the host clipboard (OSC 52).
+    /// Client-side only — the daemon never sees it, and must not: the
+    /// selection lives in the attached client, and the daemon's clipboard is
+    /// on the far side of the SSH hop.
+    copy_selection,
+    /// Open the rename prompt for the ACTIVE workspace. Which one that is
+    /// lives in the caller's Multiplexer, not here, so this only raises the
+    /// request; the caller supplies the index (see consumeRenameRequest).
+    rename_workspace,
     /// Detach from session
     detach,
     /// No action (incomplete sequence, need more bytes)
@@ -88,6 +98,31 @@ leader: LeaderKey = .{},
 /// Set whenever leader state changes, so the caller re-renders the HUD. The
 /// caller consumes it via consumeRenderDirty().
 render_dirty: bool = false,
+/// Set when a copy chord fired; drained by consumeCopyRequest(). A flag rather
+/// than a returned Action because the selection it copies is owned by the
+/// caller's poll loop (tui.zig `run`), not by this parser.
+copy_requested: bool = false,
+/// Set by prefix+R; drained by consumeRenameRequest(), which the caller
+/// answers by calling beginRename with the active workspace.
+rename_requested: bool = false,
+/// Inline workspace-rename prompt (status-bar right-click, or prefix+R).
+rename: RenamePrompt = .{},
+
+/// Status-bar rename editor. While `active`, feed() swallows every byte:
+/// printable bytes append, Backspace deletes, Enter commits a
+/// `rename_workspace` command, Esc cancels. Committing an EMPTY buffer clears
+/// the label back to the plain digit — that is the only way to un-name a
+/// workspace, so it must not be treated as a no-op cancel.
+pub const RenamePrompt = struct {
+    active: bool = false,
+    ws: u8 = 0,
+    buf: [Workspace.max_label]u8 = undefined,
+    len: u8 = 0,
+
+    pub fn text(self: *const RenamePrompt) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
 
 /// Per-byte input trace — writes raw to stderr (redirect with 2>tui-debug.log).
 /// GATED behind `TERU_LOG=debug`: the attaching client's stderr is the user's
@@ -150,6 +185,20 @@ pub fn feed(self: *Self, bytes: []const u8, daemon_fd: std.posix.fd_t) bool {
 
     while (i < bytes.len) {
         const b = bytes[i];
+
+        // The rename prompt swallows every byte, ahead of even the leader: it
+        // is a text field, and a workspace named "d" must not detach the
+        // session on its way in.
+        if (self.rename.active) {
+            if (i > raw_start) {
+                _ = daemon_proto.sendMessage(daemon_fd, .active_input, bytes[raw_start..i]);
+            }
+            self.feedRenameByte(b, daemon_fd);
+            self.render_dirty = true;
+            i += 1;
+            raw_start = i;
+            continue;
+        }
 
         // Leader mode swallows every byte: navigate the which-key tree
         // client-side (no daemon round-trips), dispatching only the final
@@ -514,10 +563,65 @@ fn handlePrefixKey(_: *Self, key: u8) Action {
         'O' => .{ .command = .rotate_slaves_up },
         // Reset the workspace to the default tiling
         'r' => .{ .command = .reset_layout },
+        // Rename the active workspace (what right-clicking its bar entry does)
+        'R' => .rename_workspace,
+        // Copy the mouse selection to the host clipboard (OSC 52). The
+        // keyboard route to copy: over SSH, Ctrl+Shift+C is eaten by the
+        // outer terminal and no PTY encoding for it exists, so without this
+        // the only way to copy was to finish a mouse drag.
+        'y' => .copy_selection,
         // Session
         'd' => .detach,
         else => .none,
     };
+}
+
+/// Open the inline rename prompt for `ws`, pre-filled with its current label.
+pub fn beginRename(self: *Self, ws: u8, current: []const u8) void {
+    if (ws >= 10) return;
+    self.rename.active = true;
+    self.rename.ws = ws;
+    const n = @min(current.len, self.rename.buf.len);
+    @memcpy(self.rename.buf[0..n], current[0..n]);
+    self.rename.len = @intCast(n);
+    // A prompt opened mid-chord would otherwise eat the next key as a command.
+    self.prefix_active = false;
+    self.leader.deactivate();
+    self.render_dirty = true;
+}
+
+/// One byte into the rename prompt. Commits, cancels, or edits.
+fn feedRenameByte(self: *Self, b: u8, daemon_fd: std.posix.fd_t) void {
+    switch (b) {
+        0x0D, 0x0A => { // Enter — commit (empty clears the label)
+            var payload: [2 + Workspace.max_label]u8 = undefined;
+            payload[0] = @intFromEnum(daemon_proto.Command.rename_workspace);
+            payload[1] = self.rename.ws;
+            const n = self.rename.len;
+            @memcpy(payload[2..][0..n], self.rename.buf[0..n]);
+            _ = daemon_proto.sendMessage(daemon_fd, .command, payload[0 .. 2 + n]);
+            self.rename.active = false;
+        },
+        0x1B => self.rename.active = false, // Esc — cancel
+        0x7F, 0x08 => { // Backspace / Ctrl+H
+            if (self.rename.len > 0) self.rename.len -= 1;
+        },
+        0x15 => self.rename.len = 0, // Ctrl+U — clear the line
+        else => {
+            // Printable ASCII and UTF-8 bytes (lead + continuation) only; DEL
+            // and the C0 controls are handled above or dropped, so a stray
+            // Ctrl+key can't put an unrenderable cell in the status bar.
+            if (b >= 0x20 and self.rename.len < self.rename.buf.len) {
+                self.rename.buf[self.rename.len] = b;
+                self.rename.len += 1;
+            }
+        },
+    }
+}
+
+/// Whether the rename prompt is open (caller draws it in the status bar).
+pub fn renamePrompt(self: *const Self) ?*const RenamePrompt {
+    return if (self.rename.active) &self.rename else null;
 }
 
 fn handleCsi(self: *Self, final: u8) Action {
@@ -531,6 +635,31 @@ fn handleCsi(self: *Self, final: u8) Action {
     if ((final == 'M' or final == 'm') and params.len > 0 and params[0] == '<') {
         debugLog("SGR mouse detected!\n", .{});
         return self.parseSgrMouse(params[1..], final == 'm');
+    }
+
+    // xterm modifyOtherKeys: `CSI 27 ; modifier ; codepoint ~`. teruwm emits
+    // exactly this for Ctrl+Shift+C over a pane that announced itself as a
+    // nested teru (OSC 9998), because the chord has no other encoding: a bare
+    // PTY write would collapse it to 0x03, indistinguishable from Ctrl+C.
+    // Modifier is 1 + bitmask, so Shift(1) + Ctrl(4) = 6.
+    if (final == '~' and params.len > 0) {
+        var p: [3]u16 = .{ 0, 0, 0 };
+        var idx: usize = 0;
+        var num: u16 = 0;
+        for (params) |ch| {
+            if (ch == ';') {
+                if (idx < 3) p[idx] = num;
+                idx += 1;
+                num = 0;
+            } else if (ch >= '0' and ch <= '9') {
+                num = num *| 10 +| (ch - '0');
+            } else {
+                idx = 3; // a private-marker / intermediate byte — not ours
+                break;
+            }
+        }
+        if (idx < 3) p[idx] = num;
+        if (p[0] == 27 and p[1] == 6 and (p[2] == 'C' or p[2] == 'c')) return .copy_selection;
     }
 
     return switch (final) {
@@ -566,7 +695,7 @@ fn parseSgrMouse(_: *Self, params: []const u8, release: bool) Action {
     return .{ .mouse_click = .{ .col = col, .row = row, .button = button, .release = release } };
 }
 
-fn dispatchAction(_: *Self, action: Action, daemon_fd: std.posix.fd_t) void {
+fn dispatchAction(self: *Self, action: Action, daemon_fd: std.posix.fd_t) void {
     switch (action) {
         .command => |cmd| {
             const cmd_byte = [1]u8{@intFromEnum(cmd)};
@@ -584,6 +713,8 @@ fn dispatchAction(_: *Self, action: Action, daemon_fd: std.posix.fd_t) void {
             // Mouse clicks are handled by the main loop (needs layout rects)
             // Not dispatched here — the caller checks for .mouse_click
         },
+        .copy_selection => self.copy_requested = true,
+        .rename_workspace => self.rename_requested = true,
         .detach => {
             _ = daemon_proto.sendMessage(daemon_fd, .detach, &.{});
         },
@@ -620,6 +751,7 @@ fn actionToTui(a: Keybinds.Action) Action {
         .zoom_toggle => .{ .command = .zoom_toggle },
         .resize_shrink_w => .{ .command = .resize_shrink },
         .resize_grow_w => .{ .command = .resize_grow },
+        .copy_selection => .copy_selection,
         .pane_close, .window_close => .{ .command = .close_pane },
         .split_vertical => .{ .command = .split_vertical },
         .split_horizontal => .{ .command = .split_horizontal },
@@ -637,6 +769,22 @@ pub fn consumeRenderDirty(self: *Self) bool {
     const d = self.render_dirty;
     self.render_dirty = false;
     return d;
+}
+
+/// Consume the "copy the selection" request set by prefix+y, the leader's
+/// copy entry, or teruwm's forwarded Ctrl+Shift+C.
+pub fn consumeCopyRequest(self: *Self) bool {
+    const c = self.copy_requested;
+    self.copy_requested = false;
+    return c;
+}
+
+/// Consume the "rename the active workspace" request set by prefix+R. The
+/// caller knows which workspace is active, so it answers with beginRename.
+pub fn consumeRenameRequest(self: *Self) bool {
+    const r = self.rename_requested;
+    self.rename_requested = false;
+    return r;
 }
 
 test "TuiInput: Alt+Space opens leader; root 'd' detaches; descend dispatches" {
@@ -658,6 +806,82 @@ test "TuiInput: Alt+Space opens leader; root 'd' detaches; descend dispatches" {
 }
 
 // ── Tests ────────────────────────────────────────────────────────
+
+test "TuiInput: prefix+y raises a copy request" {
+    var fds: [2]std.posix.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
+    defer _ = std.posix.system.close(fds[0]);
+    defer _ = std.posix.system.close(fds[1]);
+
+    var input = init();
+    try std.testing.expect(!input.consumeCopyRequest());
+    _ = input.feed("\x02y", fds[0]); // Ctrl+B (default prefix) then y
+    try std.testing.expect(input.consumeCopyRequest());
+    // Consuming clears it — a second copy needs a second chord.
+    try std.testing.expect(!input.consumeCopyRequest());
+}
+
+test "TuiInput: teruwm's modifyOtherKeys Ctrl+Shift+C raises a copy request" {
+    var fds: [2]std.posix.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
+    defer _ = std.posix.system.close(fds[0]);
+    defer _ = std.posix.system.close(fds[1]);
+
+    var input = init();
+    _ = input.feed("\x1b[27;6;67~", fds[0]);
+    try std.testing.expect(input.consumeCopyRequest());
+
+    // A different modifier or key is somebody else's sequence — forward it.
+    _ = input.feed("\x1b[27;5;67~", fds[0]);
+    try std.testing.expect(!input.consumeCopyRequest());
+    _ = input.feed("\x1b[5~", fds[0]); // PgUp
+    try std.testing.expect(!input.consumeCopyRequest());
+}
+
+test "TuiInput: rename prompt edits, commits, and cancels" {
+    var fds: [2]std.posix.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
+    defer _ = std.posix.system.close(fds[0]);
+    defer _ = std.posix.system.close(fds[1]);
+
+    var input = init();
+    input.beginRename(2, "old");
+    try std.testing.expect(input.renamePrompt() != null);
+    try std.testing.expectEqualStrings("old", input.rename.text());
+
+    // Backspace, then type. 'd' must edit the field, not detach the session.
+    const detached = input.feed("\x7f\x7f\x7fdev", fds[0]);
+    try std.testing.expect(!detached);
+    try std.testing.expectEqualStrings("dev", input.rename.text());
+
+    _ = input.feed("\r", fds[0]); // commit
+    try std.testing.expect(input.renamePrompt() == null);
+
+    var hdr: daemon_proto.Header = undefined;
+    var buf: [daemon_proto.max_payload]u8 = undefined;
+    const payload = daemon_proto.recvMessage(fds[1], &hdr, &buf) orelse return error.NoMessage;
+    try std.testing.expectEqual(daemon_proto.Tag.command, hdr.tag);
+    try std.testing.expectEqual(@intFromEnum(daemon_proto.Command.rename_workspace), payload[0]);
+    try std.testing.expectEqual(@as(u8, 2), payload[1]);
+    try std.testing.expectEqualStrings("dev", payload[2..]);
+
+    // Esc cancels without sending anything.
+    input.beginRename(0, "keep");
+    _ = input.feed("x\x1b", fds[0]);
+    try std.testing.expect(input.renamePrompt() == null);
+}
+
+test "TuiInput: rename input is capped at Workspace.max_label" {
+    var fds: [2]std.posix.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
+    defer _ = std.posix.system.close(fds[0]);
+    defer _ = std.posix.system.close(fds[1]);
+
+    var input = init();
+    input.beginRename(1, "");
+    _ = input.feed("abcdefghijklmnopqrstuvwxyz", fds[0]);
+    try std.testing.expectEqual(Workspace.max_label, input.rename.text().len);
+}
 
 test "TuiInput: init" {
     const input = init();

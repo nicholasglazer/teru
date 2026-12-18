@@ -35,6 +35,14 @@ pub const Tag = enum(u8) {
     active_input = 7,
     /// Client -> daemon: request state sync.
     request_sync = 8,
+    /// Daemon -> client: per-workspace display labels.
+    /// Payload: [count:1] then count x [len:1][utf8 bytes]. A zero length
+    /// means "no custom label" (render the digit). Sent alongside every
+    /// state_sync. Additive tag: an older client's recv switch has no case
+    /// for it and drops it, and an older daemon simply never sends it — so
+    /// a mixed client/daemon pair degrades to unnamed workspaces, not to a
+    /// desynced parse.
+    workspace_names = 9,
 
     pub fn fromByte(b: u8) ?Tag {
         return switch (b) {
@@ -47,6 +55,7 @@ pub const Tag = enum(u8) {
             6 => .command,
             7 => .active_input,
             8 => .request_sync,
+            9 => .workspace_names,
             else => null,
         };
     }
@@ -85,9 +94,15 @@ pub const Command = enum(u8) {
     master_count_dec = 19, // IncMasterN -1
     move_to_workspace = 20, // payload[1] = target ws (move the focused pane)
     reset_layout = 21, // back to master_stack, master_count = 1
+    // Set a workspace's display label (status-bar right-click rename).
+    // payload[1] = ws index, payload[2..] = utf8 label (empty clears it back
+    // to the digit). An older daemon's fromByte bound rejects 22, so a new
+    // client renaming against an old daemon is a no-op rather than a
+    // misparsed command.
+    rename_workspace = 22,
 
     pub fn fromByte(b: u8) ?Command {
-        return if (b <= 21) @enumFromInt(b) else null;
+        return if (b <= 22) @enumFromInt(b) else null;
     }
 };
 
@@ -299,7 +314,7 @@ test "Header: round-trip toBytes/fromBytes" {
 }
 
 test "Header: all tags round-trip" {
-    const tags = [_]Tag{ .input, .output, .resize, .detach, .state_sync, .pane_event, .command, .active_input, .request_sync };
+    const tags = [_]Tag{ .input, .output, .resize, .detach, .state_sync, .pane_event, .command, .active_input, .request_sync, .workspace_names };
     for (tags) |tag| {
         const hdr = Header{ .tag = tag, .len = 100 };
         const bytes = hdr.toBytes();
@@ -340,7 +355,8 @@ test "Tag.fromByte: valid and invalid" {
     try std.testing.expectEqual(Tag.command, Tag.fromByte(6).?);
     try std.testing.expectEqual(Tag.active_input, Tag.fromByte(7).?);
     try std.testing.expectEqual(Tag.request_sync, Tag.fromByte(8).?);
-    try std.testing.expect(Tag.fromByte(9) == null);
+    try std.testing.expectEqual(Tag.workspace_names, Tag.fromByte(9).?);
+    try std.testing.expect(Tag.fromByte(10) == null);
     try std.testing.expect(Tag.fromByte(255) == null);
 }
 
@@ -554,9 +570,10 @@ test "Command.fromByte: valid and invalid" {
     try std.testing.expectEqual(Command.master_count_dec, Command.fromByte(19).?);
     try std.testing.expectEqual(Command.move_to_workspace, Command.fromByte(20).?);
     try std.testing.expectEqual(Command.reset_layout, Command.fromByte(21).?);
+    try std.testing.expectEqual(Command.rename_workspace, Command.fromByte(22).?);
 
-    // 22+ must return null.
-    try std.testing.expect(Command.fromByte(22) == null);
+    // 23+ must return null.
+    try std.testing.expect(Command.fromByte(23) == null);
     try std.testing.expect(Command.fromByte(128) == null);
     try std.testing.expect(Command.fromByte(255) == null);
 }

@@ -364,6 +364,7 @@ pub fn pollDaemonOutput(fd: posix.fd_t, mux: *Multiplexer, buf: []u8) bool {
                     }
                 }
             },
+            .workspace_names => parseWorkspaceNames(mux, payload),
             .state_sync => {
                 parseDaemonStateSync(fd, mux, payload);
                 any = true;
@@ -381,6 +382,24 @@ pub fn pollDaemonOutput(fd: posix.fd_t, mux: *Multiplexer, buf: []u8) bool {
         }
     }
     return any;
+}
+
+/// Parse a `workspace_names` message: `[count:1]` then count x `[len:1][utf8]`.
+/// A zero length clears the label back to the digit. Malformed / truncated
+/// payloads stop at the last complete entry rather than erroring — the labels
+/// are cosmetic and must never be able to kill an attach.
+pub fn parseWorkspaceNames(mux: *Multiplexer, payload: []const u8) void {
+    if (payload.len < 1) return;
+    const count = @min(payload[0], 10);
+    var pos: usize = 1;
+    for (0..count) |wi| {
+        if (pos >= payload.len) return;
+        const len = payload[pos];
+        pos += 1;
+        if (pos + len > payload.len) return;
+        mux.layout_engine.workspaces[wi].setLabel(payload[pos..][0..len]);
+        pos += len;
+    }
 }
 
 /// Parse state_sync from daemon and create/update remote panes.
@@ -746,4 +765,21 @@ test "parseDaemonStateSync: ws_idx >= 10 → skipped safely without panic" {
     for (&mux.layout_engine.workspaces) |*ws| {
         try testing.expectEqual(@as(usize, 0), ws.node_ids.items.len);
     }
+}
+
+test "parseWorkspaceNames: applies labels and survives truncation" {
+    var mux = Multiplexer.init(std.testing.allocator);
+    defer mux.deinit();
+
+    // count=2, ["dev"], [""] — the second clears rather than names.
+    parseWorkspaceNames(&mux, &[_]u8{ 2, 3, 'd', 'e', 'v', 0 });
+    try std.testing.expectEqualStrings("dev", mux.layout_engine.workspaces[0].label());
+    try std.testing.expectEqual(@as(usize, 0), mux.layout_engine.workspaces[1].label().len);
+
+    // A payload that promises more bytes than it carries must stop cleanly at
+    // the last complete entry, not read past the end.
+    parseWorkspaceNames(&mux, &[_]u8{ 3, 2, 'o', 'k', 9, 'x' });
+    try std.testing.expectEqualStrings("ok", mux.layout_engine.workspaces[0].label());
+    parseWorkspaceNames(&mux, &[_]u8{});
+    try std.testing.expectEqualStrings("ok", mux.layout_engine.workspaces[0].label());
 }

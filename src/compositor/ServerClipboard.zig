@@ -36,6 +36,22 @@ pub fn copySelection(server: *Server, tp: *TerminalPane) void {
         n = tp.selection.getText(&tp.pane.grid, tp.pane.grid.scrollback, &buf);
     }
     if (n == 0) {
+        // Nested teru (it announced itself with OSC 9998 and is on the alt
+        // screen): hand the chord over instead of answering it here. It owns
+        // the highlight the user is looking at, and it can put that text on
+        // THIS machine's clipboard with OSC 52 — the only clipboard path that
+        // crosses an SSH hop. See forwardCopyChord for the encoding.
+        if (forwardCopyChord(server, tp)) return;
+        // Any other program holding mouse tracking (vim, less) ran the drag
+        // itself off forwarded reports, so the highlight is ITS selection and
+        // teruwm has none. The cursor line is not what they pointed at —
+        // publishing it under a "Copied to clipboard" toast is a wrong answer
+        // dressed as a right one, and it is what made a failed SSH copy look
+        // like copy being broken everywhere.
+        if (tp.pane.vt.mouse_tracking != .none) {
+            server.setNotification("", "Selection belongs to the program in this pane", "", .normal, 2000);
+            return;
+        }
         // No drag selection — keep the old cursor-line copy semantics.
         server.clipboardCopyCursorLine(tp);
         n = server.clipboard_len;
@@ -53,6 +69,30 @@ pub fn copySelection(server: *Server, tp: *TerminalPane) void {
         std.log.scoped(.compositor).warn("clipboard: failed to publish text selection", .{});
     }
     server.setNotification("", "Copied to clipboard", "", .normal, 1500);
+}
+
+/// Hand Ctrl+Shift+C to a nested teru as a keystroke it can decode.
+///
+/// A terminal pane has no way to express Ctrl+Shift+C on a PTY: the plain xkb
+/// encoding is 0x03, indistinguishable from Ctrl+C, so simply "forwarding the
+/// key" would interrupt the remote shell instead of copying. xterm's
+/// modifyOtherKeys form — `CSI 27 ; modifier ; codepoint ~`, modifier
+/// 1 + Shift(1) + Ctrl(4) = 6 — is unambiguous, and TuiInput.handleCsi decodes
+/// exactly this shape.
+///
+/// Gated on the OSC 9998 nested-teru claim rather than on mouse tracking
+/// generally: any other program would get an escape sequence it never asked
+/// for and might print as garbage. The alt-screen check is the same
+/// belt-and-suspenders VtParser uses to expire a stale claim.
+///
+/// Returns true when the chord was handed over (caller must not also copy).
+fn forwardCopyChord(server: *Server, tp: *TerminalPane) bool {
+    if (!tp.pane.vt.nested_alt_forward or !tp.pane.vt.alt_screen) return false;
+    _ = tp.pane.ptyWrite("\x1b[27;6;67~") catch return false;
+    // The nested client answers with OSC 52, which lands on the seat selection
+    // a frame or two later; render so its own "copied" affordance paints.
+    server.scheduleRender();
+    return true;
 }
 
 /// Paste the internal buffer (our own last copy) through the same

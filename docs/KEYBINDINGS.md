@@ -313,8 +313,24 @@ bindings above:
 | `Alt+Z` | Zoom (monocle) toggle |
 | `Alt+D` | Detach session |
 | **Click** a pane | Focus that pane (input then routes to it) |
+| **Drag** in a pane | Select text; releasing copies it (OSC 52 — reaches your local clipboard) |
 | `Ctrl+B` (or `Ctrl+A` when nested) then … | Prefix command (table below) |
 | `Ctrl-\` | Detach immediately (everything keeps running) |
+
+### Status bar (mouse)
+
+The bar is clickable. Hit zones follow what is actually drawn, so a renamed
+workspace is as wide as its label.
+
+| Action | Result |
+|--------|--------|
+| **Left-click** a workspace indicator | Switch to that workspace |
+| **Right-click** a workspace indicator | Rename it inline — type, `Enter` saves, an empty value clears the name, `Esc` cancels (`Ctrl+B R` does the same for the active one) |
+| **Left-click** the layout name | Cycle the layout |
+
+Workspace names live on the **daemon**, so they survive detach/reattach and are
+shared by every client attached to the session. They are session-scoped: a fresh
+daemon starts with plain digits again.
 
 ### Prefix commands (`Ctrl+B`, then …)
 
@@ -332,8 +348,28 @@ bindings above:
 | `,` / `.` | Increase / decrease master count (IncMasterN) |
 | `o` / `Shift+O` | Rotate the non-master panes down / up |
 | `r` | Reset layout to master-stack |
+| `y` | Copy the current mouse selection to the clipboard (OSC 52) |
+| `Shift+R` | Rename the active workspace (same inline editor as right-clicking its bar entry) |
 | `d` | Detach session |
 | `Esc` | Leave prefix mode |
+
+### Copying over SSH
+
+`Ctrl+Shift+C` is consumed by whatever terminal you are sitting in front of; it
+never reaches a TUI client across an SSH hop, and a plain PTY has no encoding
+for it (it would arrive as a bare `Ctrl+C`). Three routes work instead:
+
+- **Finish a mouse drag** — releasing copies the selection.
+- **`Ctrl+A` `y`** — copies the current selection from the keyboard. Works in any
+  host terminal.
+- **`Ctrl+Shift+C` under teruwm** — teruwm recognises a nested teru (it announces
+  itself with OSC 9998) and hands the chord over as xterm's
+  `CSI 27;6;67~`, which the client decodes as copy. This is the only host that
+  can do it, because it is the only one that knows the pane is a teru.
+
+Every route ends in the same place: an **OSC 52** write to the host terminal,
+which is the only clipboard path that crosses SSH — the daemon's own clipboard
+lives on the far side of it.
 
 ### Nested (teru inside teru)
 

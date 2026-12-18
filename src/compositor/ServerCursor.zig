@@ -1189,6 +1189,9 @@ pub fn processCursorMotion(server: *Server, time: u32) void {
     const cx = wlr.miozu_cursor_x(server.cursor);
     const cy = wlr.miozu_cursor_y(server.cursor);
 
+    // A client drag-and-drop icon (if any) tracks the cursor. No-op otherwise.
+    wlr.miozu_drag_icon_move(cx, cy);
+
     // Area-select drag: just resize the overlay box; the cursor has already
     // been warped by handleCursorMotion, so skip the normal motion dispatch.
     if (server.cursor_mode == .area_select) {

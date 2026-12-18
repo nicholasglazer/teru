@@ -27,6 +27,21 @@ const mouse_report = @import("../input/mouse_report.zig");
 // SIGWINCH self-pipe — set by run() before installing the handler.
 var g_sigwinch_pipe: posix.fd_t = -1;
 
+/// Snapshot the input state the renderer needs. One helper so the initial
+/// render and the loop's renders can never drift apart — they did once, and a
+/// newly-added opt silently applied to only one of them.
+fn renderOpts(ti: *const TuiInput) TuiRenderer.RenderOpts {
+    return .{
+        .nested = ti.isNested(),
+        .nested_bar = ti.isNestedBar(),
+        .prefix_active = ti.isPrefixActive(),
+        .leader = &ti.leader,
+        .rename_active = ti.rename.active,
+        .rename_ws = ti.rename.ws,
+        .rename_text = ti.rename.text(),
+    };
+}
+
 fn sigwinchHandler(_: posix.SIG) callconv(.c) void {
     if (g_sigwinch_pipe != -1) {
         _ = std.c.write(g_sigwinch_pipe, "W", 1);
@@ -103,6 +118,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
                             common.parseDaemonStateSync(sock, &mux, payload);
                             sync_attempts = 100;
                         },
+                        .workspace_names => common.parseWorkspaceNames(&mux, payload),
                         .output => {
                             if (daemon_proto.decodePanePayload(payload)) |pp| {
                                 if (mux.getPaneById(pp.pane_id)) |pane| {
@@ -213,7 +229,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
     }
 
     // Initial render
-    renderer.renderWithOpts(&mux, 1, .{ .nested = tui_input.isNested(), .nested_bar = tui_input.isNestedBar(), .prefix_active = tui_input.isPrefixActive(), .leader = &tui_input.leader });
+    renderer.renderWithOpts(&mux, 1, renderOpts(&tui_input));
 
     // Main poll loop
     var in_buf: [4096]u8 = undefined;
@@ -275,6 +291,24 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
             // repaint locally even without daemon output. screen.clear() each
             // frame erases the band cleanly on dismiss.
             if (tui_input.consumeRenderDirty()) needs_render = true;
+            // Keyboard copy: prefix+y, the leader's copy entry, or teruwm's
+            // forwarded Ctrl+Shift+C. Same OSC 52 path a mouse-release copy
+            // takes — it is the only clipboard route that crosses the SSH hop,
+            // since the daemon's own clipboard lives on the far side of it.
+            if (tui_input.consumeCopyRequest()) {
+                const has_sel = selection.active and
+                    (selection.start_row != selection.end_row or selection.start_col != selection.end_col);
+                if (has_sel) {
+                    if (mux.getPaneById(sel_pane_id)) |pane| copySelectionOsc52(&selection, pane);
+                }
+            }
+            // Keyboard rename (prefix+R): the parser can't know which
+            // workspace is active, so it raises a request and we answer it.
+            if (tui_input.consumeRenameRequest()) {
+                const aw = mux.active_workspace;
+                tui_input.beginRename(aw, mux.layout_engine.workspaces[aw].label());
+                needs_render = true;
+            }
             // Mouse events from TuiInput
             // Drain the whole mouse queue in order — a batched read can carry a
             // full press → drag → release gesture, and each event must run.
@@ -294,6 +328,38 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
                             }
                         }
                         needs_render = true;
+                    }
+                } else if (renderer.statusBarRow(renderOpts(&tui_input)) == mouse.row) {
+                    // Status bar. Handled ahead of the pane hit-test because the
+                    // bar row sits OUTSIDE every pane rect: without this a click
+                    // here matched nothing and silently did nothing. Hit zones
+                    // come from the renderer's last frame, so a click always
+                    // targets the label the user is actually looking at rather
+                    // than a width this loop recomputed and got wrong.
+                    if (mouse.button == 0) {
+                        var claimed = false;
+                        for (renderer.ws_hit, 0..) |zone, wi| {
+                            if (!zone.contains(mouse.col)) continue;
+                            const payload = [2]u8{ @intFromEnum(daemon_proto.Command.switch_workspace), @intCast(wi) };
+                            _ = daemon_proto.sendMessage(sock, .command, &payload);
+                            claimed = true;
+                            break;
+                        }
+                        // The layout name is the other thing on the bar worth a
+                        // click: it already names what cycling changes.
+                        if (!claimed and renderer.layout_hit.contains(mouse.col)) {
+                            const cmd = [1]u8{@intFromEnum(daemon_proto.Command.cycle_layout)};
+                            _ = daemon_proto.sendMessage(sock, .command, &cmd);
+                        }
+                        needs_render = true;
+                    } else if (mouse.button == 2) {
+                        // Right-click a workspace: rename it in place.
+                        for (renderer.ws_hit, 0..) |zone, wi| {
+                            if (!zone.contains(mouse.col)) continue;
+                            tui_input.beginRename(@intCast(wi), mux.layout_engine.workspaces[wi].label());
+                            needs_render = true;
+                            break;
+                        }
                     }
                 } else {
                     // Resolve which pane is under the cursor and the cell within
@@ -448,6 +514,10 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
                             }
                         }
                     },
+                    .workspace_names => {
+                        common.parseWorkspaceNames(&mux, payload);
+                        needs_render = true;
+                    },
                     .state_sync => {
                         // parseDaemonStateSync now resolves active_node→active_index
                         // itself (after node_ids is populated), so every sync caller
@@ -496,7 +566,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
         }
 
         if (needs_render) {
-            renderer.renderWithOpts(&mux, 1, .{ .nested = tui_input.isNested(), .nested_bar = tui_input.isNestedBar(), .prefix_active = tui_input.isPrefixActive(), .leader = &tui_input.leader });
+            renderer.renderWithOpts(&mux, 1, renderOpts(&tui_input));
         }
     }
 }
@@ -516,16 +586,18 @@ fn sendPaneInput(sock: posix.fd_t, pane_id: u64, data: []const u8) void {
 /// crosses the SSH boundary, since the daemon's own clipboard lives on the
 /// server. Silently no-ops on an empty selection or an over-long copy.
 fn copySelectionOsc52(selection: *const @import("../core/Selection.zig"), pane: anytype) void {
-    var text_buf: [64 * 1024]u8 = undefined;
+    const VtParser = @import("../core/VtParser.zig");
+    // One byte past the receiver's limit, so an over-long selection is
+    // DETECTED rather than quietly clipped: getText returns exactly buf.len
+    // when it ran out of room, and half a selection on the clipboard is worse
+    // than none — the user pastes truncated text with nothing to warn them.
+    var text_buf: [VtParser.MAX_OSC52_TEXT + 1]u8 = undefined;
     const n = selection.getText(&pane.grid, pane.grid.scrollback, &text_buf);
-    if (n == 0) return;
+    if (n == 0 or n > VtParser.MAX_OSC52_TEXT) return;
 
     const Enc = std.base64.standard.Encoder;
     const enc_len = Enc.calcSize(n);
-    // OSC 52 has no universal length cap, but keep it bounded so a runaway
-    // selection can't blow the stack buffer; 48 KB of text is already huge.
-    if (enc_len > 64 * 1024) return;
-    var b64: [64 * 1024]u8 = undefined;
+    var b64: [((VtParser.MAX_OSC52_TEXT + 2) / 3) * 4]u8 = undefined;
     const encoded = Enc.encode(b64[0..enc_len], text_buf[0..n]);
 
     // ESC ] 52 ; c ; <base64> ESC \

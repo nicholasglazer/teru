@@ -569,6 +569,12 @@ fn handleCommand(self: *Daemon, payload: []const u8) void {
             if (payload.len >= 2 and payload[1] < 10) _ = self.mux.movePaneToWorkspace(payload[1]);
         },
         .reset_layout => self.mux.resetLayout(),
+        .rename_workspace => {
+            // payload[1] = ws index, payload[2..] = label (empty clears it).
+            if (payload.len >= 2 and payload[1] < 10) {
+                self.mux.layout_engine.workspaces[payload[1]].setLabel(payload[2..]);
+            }
+        },
     }
     // Notify client of state change
     self.sendStateSync();
@@ -642,6 +648,29 @@ fn sendStateSync(self: *Daemon) void {
     }
 
     _ = proto.sendMessage(cfd, .state_sync, buf[0..pos]);
+    self.sendWorkspaceNames();
+}
+
+/// Ship the per-workspace display labels. A separate message rather than a
+/// state_sync field: state_sync's trailing per-pane section is parsed by
+/// "keep reading while 13 bytes remain", so anything appended after it would be
+/// eaten as a bogus pane by every existing client.
+fn sendWorkspaceNames(self: *Daemon) void {
+    const cfd = self.client_fd orelse return;
+    const Workspace = @import("../tiling/Workspace.zig");
+    var buf: [1 + 10 * (1 + Workspace.max_label)]u8 = undefined;
+    buf[0] = 10;
+    var pos: usize = 1;
+    for (&self.mux.layout_engine.workspaces) |*ws| {
+        const lbl = ws.label();
+        buf[pos] = @intCast(lbl.len);
+        pos += 1;
+        if (lbl.len > 0) {
+            @memcpy(buf[pos..][0..lbl.len], lbl);
+            pos += lbl.len;
+        }
+    }
+    _ = proto.sendMessage(cfd, .workspace_names, buf[0..pos]);
 }
 
 fn disconnectClient(self: *Daemon) void {

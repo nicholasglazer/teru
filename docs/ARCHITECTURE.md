@@ -13,7 +13,7 @@ for the JSON-RPC surface see [MCP-API.md](MCP-API.md).
 │  - windowed / --raw    │        │  - wlroots root comp    │
 │  - session daemon      │        │  - hosts teru panes     │
 │  - MCP 22 tools        │        │    + XDG + XWayland     │
-│                        │        │  - MCP 37 tools         │
+│                        │        │  - MCP 42 tools         │
 └──────┬─────────────────┘        └──────┬──────────────────┘
        │                                  │
        │     both link libteru (src/lib.zig)
@@ -325,11 +325,12 @@ Threshold-based color ramps for numeric widgets (`{cpu}`, `{mem}`,
 warning, critical, inverted)`. Thresholds come from
 `~/.config/teruwm/config [bar.thresholds]`.
 
-### MCP server (37 tools)
+### MCP server (42 tools)
 
 `src/compositor/WmMcpServer.zig`. Socket
 `$XDG_RUNTIME_DIR/teruwm-mcp-$PID.sock`. Protocol mirrors
-`teru-mcp-*.sock`. See [MCP-API.md](MCP-API.md#teruwm-compositor-mcp--37-tools).
+`teru-mcp-*.sock`. See [MCP-API.md](MCP-API.md#teruwm-compositor-mcp--42-tools).
+Count verified from source: 42 distinct `"teruwm_*"` tool names.
 
 ### E2E test surface
 
@@ -375,27 +376,38 @@ Mechanically, via tests and assertions:
 
 Run `make size` for current numbers, or see [BENCHMARKS.md](BENCHMARKS.md).
 
-| Build | teru | teruwm |
-|---|---:|---:|
-| ReleaseFast (default) | 6.6 MB | 5.6 MB |
-| ReleaseSmall | ~4 MB | — |
-| Debug | 22 MB | 37 MB |
+Measured 2026-10-31 on Zig 0.17.0-dev.2122, `-Dcompositor=true`, x86_64 Linux:
+
+| Build | teru | teruwm | teruwmctl |
+|---|---:|---:|---:|
+| ReleaseFast (`-Doptimize=ReleaseFast`) | 1.9 MB | 1.6 MB | 0.4 MB |
+| Debug (`zig build`) | 33.8 MB | 58.3 MB | 12.7 MB |
+
+The release binaries are stripped by `build.zig`. The debug figures include
+full DWARF and are not representative of runtime memory.
 
 ## Dependencies
 
-**Runtime** (system libs, dynamically linked):
-- Linux: `libxcb`, `libxkbcommon`, `libwayland-client`. teruwm adds `libwlroots-0.18`, `libwayland-server`.
+**Runtime** (system libs, dynamically linked — verified with `readelf -d` on the ReleaseFast binaries):
+- `teru`: `libxkbcommon`, `libxcb`, `libxcb-shm`, `libwayland-client`, `libc`.
+- `teruwm`: `libwlroots-0.18`, `libwayland-server`, `libxkbcommon`, `libpixman-1`, `libinput`, `libc`. It does not link `libxcb` directly; XWayland runs as a separate process.
+- `teruwmctl`: `libc` only.
 - macOS: AppKit, CoreGraphics, Carbon (frameworks).
 - Windows: user32, gdi32, kernel32, shell32, imm32.
+
+Full map of every dependency, its version pin, and why it is there:
+[DEPENDENCIES.md](DEPENDENCIES.md).
 
 **Runtime** (exec'd as subprocess):
 - `xclip` / `wl-clipboard` on Linux; `pbcopy`/`pbpaste` on macOS; Win32 API on Windows.
 - `xdg-open` / `open` / `ShellExecuteW` for URL handling.
 
-**Vendored** (static-linked):
-- `stb_truetype.h` — font rasterization (195 KB single-header, public domain).
-- `xdg-shell-protocol.c` — Wayland shell protocol (generated, 6 KB).
-- `miozu-wlr-glue.c` — teruwm's C accessors for wlroots struct fields.
+**Vendored** (compiled into the binaries; see DEPENDENCIES.md for origins):
+- `stb_truetype.h` / `stb_truetype.c` — font rasterization (199 KB single-header, public domain).
+- `xdg-shell-protocol.c` / `.h` — Wayland xdg-shell protocol (generated, 6 KB + 82 KB header).
+- `miozu-wlr-glue.c` — teruwm's C accessors for wlroots struct fields (69 KB).
+- `tearing-control-v1`, `pointer-constraints-unstable-v1`, `cursor-shape-v1`, `wlr-output-power-management-unstable-v1` protocol headers — generated client headers for protocol extensions teruwm speaks.
+- `vendor/klava/` — keystroke-display engine, copied from its upstream repo (see `vendor/klava/VENDORED.md`).
 
 **No** FreeType. **No** fontconfig. **No** OpenGL. **No** EGL. **No** GTK.
 

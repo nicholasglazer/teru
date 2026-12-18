@@ -124,6 +124,18 @@ Inside an attached session (the over-SSH TUI client):
   workspace, `Ctrl+B d` detaches).
 - **Ctrl-\\** — detach immediately (leaves everything running).
 
+The status bar is clickable too: **left-click** a workspace indicator to switch
+to it, **right-click** to rename it inline, and **left-click** the layout name to
+cycle the layout. Workspace names are held by the **daemon**, so they survive
+detach/reattach — but not a daemon restart; they are session state, not config.
+Clear a name by committing an empty one.
+
+Copying out of a session is its own problem, because the daemon's clipboard is on
+the far side of the SSH hop: finish a **mouse drag**, or press **`Ctrl+A` `y`**,
+and the client writes the text to *your* clipboard with OSC 52. Under teruwm,
+plain **`Ctrl+Shift+C`** works as well — it recognises the nested teru and hands
+the chord across.
+
 See [KEYBINDINGS.md](KEYBINDINGS.md#remote--tui-session-teru--n-over-ssh) for the
 full remote keymap.
 
@@ -235,3 +247,6 @@ itself crashed — grab the trace with `coredumpctl`.
   briefly show without colour until its next redraw. Scrollback is not replayed.
 - **One client per session.** Attaching from a second place detaches the first
   (no shared-view multi-attach yet).
+- **Workspace names are not persisted.** They live in the daemon's memory for the
+  life of the session; a `.tsess` template can seed them, but a rename is not
+  written back to the saved session file.

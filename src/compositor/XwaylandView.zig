@@ -29,6 +29,7 @@ geometry_listener: wlr.wl_listener,
 fullscreen_listener: wlr.wl_listener,
 override_redirect_listener: wlr.wl_listener,
 activate_listener: wlr.wl_listener,
+minimize_listener: wlr.wl_listener,
 /// Armed per map cycle on the scene tree's node. A subsurface tree
 /// destroys ITSELF when its wl_surface dies, which can precede the
 /// dissociate event (xwayland teardown at quit/hot-restart, X client
@@ -51,6 +52,7 @@ pub fn create(server: *Server, surface: *wlr.wlr_xwayland_surface) ?*XwaylandVie
         .fullscreen_listener = makeListener(handleRequestFullscreen),
         .override_redirect_listener = makeListener(handleSetOverrideRedirect),
         .activate_listener = makeListener(handleRequestActivate),
+        .minimize_listener = makeListener(handleRequestMinimize),
         .scene_destroy_listener = makeListener(handleSceneTreeDestroy),
     };
 
@@ -62,6 +64,7 @@ pub fn create(server: *Server, surface: *wlr.wlr_xwayland_surface) ?*XwaylandVie
     wlr.wl_signal_add(wlr.miozu_xwayland_surface_request_fullscreen(surface), &view.fullscreen_listener);
     wlr.wl_signal_add(wlr.miozu_xwayland_surface_set_override_redirect(surface), &view.override_redirect_listener);
     wlr.wl_signal_add(wlr.miozu_xwayland_surface_request_activate(surface), &view.activate_listener);
+    wlr.wl_signal_add(wlr.miozu_xwayland_surface_request_minimize(surface), &view.minimize_listener);
 
     return view;
 }
@@ -410,6 +413,7 @@ fn handleDestroy(listener: *wlr.wl_listener, _: ?*anyopaque) callconv(.c) void {
     wlr.wl_list_remove(&view.fullscreen_listener.link);
     wlr.wl_list_remove(&view.override_redirect_listener.link);
     wlr.wl_list_remove(&view.activate_listener.link);
+    wlr.wl_list_remove(&view.minimize_listener.link);
 
     // Destroy-without-dissociate safety: if the scene tree still exists,
     // destroy it now so the armed scene_destroy_listener can never fire
@@ -584,6 +588,16 @@ fn handleSetOverrideRedirect(listener: *wlr.wl_listener, _: ?*anyopaque) callcon
     if (!view.mapped) return;
     unmapView(view);
     mapView(view);
+}
+
+/// Iconify request (WM_CHANGE_STATE / _NET_WM_STATE_HIDDEN). teruwm has no
+/// minimized state, so always DENY by answering "not minimized". Staying
+/// silent is not neutral: Wine marks the window WS_MINIMIZE on its side and
+/// stops painting it until the WM replies, so a launcher's "_" button froze
+/// the window in place (FFXIV launcher, 2026-10-15).
+fn handleRequestMinimize(listener: *wlr.wl_listener, _: ?*anyopaque) callconv(.c) void {
+    const view: *XwaylandView = @fieldParentPtr("minimize_listener", listener);
+    wlr.wlr_xwayland_surface_set_minimized(view.surface, false);
 }
 
 /// _NET_ACTIVE_WINDOW request (xwm forwards it as request_activate) —

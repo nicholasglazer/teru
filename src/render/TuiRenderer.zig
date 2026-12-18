@@ -45,6 +45,55 @@ last_pane_count: usize = 0,
 /// selection; the renderer paints the plain scrolled view.
 selection: ?*const Selection = null,
 selection_pane_id: u64 = 0,
+/// Column span each status-bar element occupied in the LAST drawn frame, so
+/// the input loop can hit-test a click against what the user actually sees.
+/// Recorded here rather than recomputed in modes/tui.zig because the widths
+/// are label-dependent now — a workspace named "notes" is 7 cells wide, and a
+/// second implementation of that arithmetic would drift the moment either
+/// side changed. `w == 0` means "not drawn" (empty workspace, or clipped).
+ws_hit: [10]HitZone = @splat(.{}),
+layout_hit: HitZone = .{},
+
+/// How many CELLS a UTF-8 string occupies on the status row, and the helper
+/// that draws it. `setCell` takes a codepoint and `flush` re-encodes it, so a
+/// byte-at-a-time loop turns "код" into six mojibake cells; decode once here
+/// and every caller gets the width and the glyphs right. Invalid bytes fall
+/// back to U+FFFD rather than being dropped, so a mis-encoded name is visibly
+/// wrong instead of silently shorter than its hit zone.
+fn utf8Cells(text: []const u8) u16 {
+    var it = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
+    var n: u16 = 0;
+    while (nextCodepoint(&it) != null) n +|= 1;
+    return n;
+}
+
+fn nextCodepoint(it: *std.unicode.Utf8Iterator) ?u21 {
+    if (it.i >= it.bytes.len) return null;
+    const len = std.unicode.utf8ByteSequenceLength(it.bytes[it.i]) catch {
+        it.i += 1;
+        return 0xFFFD;
+    };
+    if (it.i + len > it.bytes.len) {
+        it.i = it.bytes.len;
+        return 0xFFFD;
+    }
+    const cp = std.unicode.utf8Decode(it.bytes[it.i..][0..len]) catch {
+        it.i += len;
+        return 0xFFFD;
+    };
+    it.i += len;
+    return cp;
+}
+
+/// A clickable run of cells on the status row.
+pub const HitZone = struct {
+    x: u16 = 0,
+    w: u16 = 0,
+
+    pub fn contains(self: HitZone, col: u16) bool {
+        return self.w > 0 and col >= self.x and col < self.x + self.w;
+    }
+};
 
 const PaneSize = struct { id: u64 = 0, rows: u16 = 0, cols: u16 = 0 };
 
@@ -174,7 +223,21 @@ pub const RenderOpts = struct {
     /// When non-null AND active, draw the leader/which-key HUD band along the
     /// bottom (above the status row). Client-side overlay — works over SSH.
     leader: ?*const LeaderKey = null,
+    /// Inline workspace-rename editor. When active it REPLACES the status
+    /// bar's normal content — passed as plain fields rather than a pointer to
+    /// TuiInput's struct so the renderer keeps no dependency on the parser.
+    rename_active: bool = false,
+    rename_ws: u8 = 0,
+    rename_text: []const u8 = "",
 };
+
+/// Row the status bar occupies, or null when it isn't drawn. The mouse
+/// hit-test uses this so bar clicks and bar rendering can never disagree
+/// about which row is the bar.
+pub fn statusBarRow(self: *const Self, opts: RenderOpts) ?u16 {
+    if (!showBar(opts) or self.screen.height == 0) return null;
+    return self.screen.height - 1;
+}
 
 /// Whether to draw the status bar (and reserve its row): always when not
 /// nested; when nested, only if the nested-bar opt-in is set.
@@ -525,7 +588,9 @@ fn drawLeaderBand(self: *Self, leader: *const LeaderKey) void {
     const usable: u16 = if (w > pad_x * 2) w - pad_x * 2 else w;
     const cols: u16 = @max(1, usable / slot);
 
-    const hint = if (leader.atRoot()) "(1-9 ws \xc2\xb7 Esc cancel)" else "(Esc back)";
+    // ASCII: same one-byte-per-cell constraint as drawRenamePrompt's hint —
+    // the U+00B7 that was here rendered as two cells, not one middot.
+    const hint = if (leader.atRoot()) "(1-9 ws | Esc cancel)" else "(Esc back)";
     const crumb = leader.crumb;
     const bc_cells: u16 = @intCast(@min(crumb.len + 1 + hint.len + 2, 80));
     const bc_cols: u16 = @max(1, (bc_cells + slot - 1) / slot);
@@ -597,33 +662,56 @@ fn drawStatusBar(self: *Self, mux: *Multiplexer, opts: RenderOpts) void {
         self.screen.setCell(row, @intCast(col), ' ', status_fg, status_bg, .{});
     }
 
+    // Stale hit zones would let a click land on a workspace that moved (or is
+    // no longer drawn) since the last frame — clear before re-recording.
+    self.ws_hit = @splat(.{});
+    self.layout_hit = .{};
+
+    // The rename editor owns the whole bar while it's open: there is no room
+    // for both, and a prompt that shares the row with the thing it renames
+    // reads as a glitch rather than a field.
+    if (opts.rename_active) {
+        self.drawRenamePrompt(row, opts);
+        return;
+    }
+
     var col: u16 = 1; // start with 1-char padding
 
-    // Workspace indicators: [1] 2 3 ...
+    // Workspace indicators: [1] 2 3 ... — or [name] once one is assigned.
     for (0..10) |wi| {
-        if (col + 3 >= w) break;
         const ws = &mux.layout_engine.workspaces[wi];
         const has_panes = ws.node_ids.items.len > 0;
         const is_active = (wi == mux.active_workspace);
+        if (!is_active and !has_panes) continue; // empty workspaces: skip entirely
 
-        if (is_active) {
-            // Active workspace: highlighted
-            self.screen.setCell(row, col, '[', status_active_fg, status_active_bg, .{});
-            col += 1;
-            self.screen.setCell(row, col, '0' + @as(u21, @intCast(if (wi == 9) 0 else wi + 1)), status_active_fg, status_active_bg, .{ .bold = true });
-            col += 1;
-            self.screen.setCell(row, col, ']', status_active_fg, status_active_bg, .{});
-            col += 1;
-        } else if (has_panes) {
-            // Occupied workspace: shown dimly
-            self.screen.setCell(row, col, ' ', status_fg, status_bg, .{});
-            col += 1;
-            self.screen.setCell(row, col, '0' + @as(u21, @intCast(if (wi == 9) 0 else wi + 1)), status_fg, status_bg, .{});
-            col += 1;
-            self.screen.setCell(row, col, ' ', status_fg, status_bg, .{});
+        const lbl = ws.label();
+        const digit: u21 = '0' + @as(u21, @intCast(if (wi == 9) 0 else wi + 1));
+        // Width = brackets/padding + the label (or the single digit). Counted
+        // in CELLS, not bytes, so the hit zone matches a non-ASCII name.
+        const body: u16 = if (lbl.len > 0) utf8Cells(lbl) else 1;
+        const span: u16 = body + 2;
+        if (col + span > w) break; // clipped: leave the hit zone at w=0
+
+        const fg = if (is_active) status_active_fg else status_fg;
+        const bg = if (is_active) status_active_bg else status_bg;
+        const open: u21 = if (is_active) '[' else ' ';
+        const close: u21 = if (is_active) ']' else ' ';
+
+        self.ws_hit[wi] = .{ .x = col, .w = span };
+        self.screen.setCell(row, col, open, fg, bg, .{});
+        col += 1;
+        if (lbl.len > 0) {
+            var it = std.unicode.Utf8Iterator{ .bytes = lbl, .i = 0 };
+            while (nextCodepoint(&it)) |cp| {
+                self.screen.setCell(row, col, cp, fg, bg, .{ .bold = is_active });
+                col += 1;
+            }
+        } else {
+            self.screen.setCell(row, col, digit, fg, bg, .{ .bold = is_active });
             col += 1;
         }
-        // Empty workspaces: skip entirely
+        self.screen.setCell(row, col, close, fg, bg, .{});
+        col += 1;
     }
 
     // Separator
@@ -632,11 +720,13 @@ fn drawStatusBar(self: *Self, mux: *Multiplexer, opts: RenderOpts) void {
     // Layout name
     const layout = mux.layout_engine.workspaces[mux.active_workspace].layout;
     const layout_name = layout.name();
+    const layout_x = col;
     for (layout_name) |ch| {
         if (col >= w -| 1) break; // saturating: w may be 0
         self.screen.setCell(row, col, ch, status_layout, status_bg, .{ .bold = true });
         col += 1;
     }
+    self.layout_hit = .{ .x = layout_x, .w = col -| layout_x };
 
     // Prefix mode indicator
     if (opts.prefix_active) {
@@ -675,6 +765,47 @@ fn drawStatusBar(self: *Self, mux: *Multiplexer, opts: RenderOpts) void {
                 self.screen.setCell(row, rc, ch, status_accent, status_bg, .{ .bold = true });
             }
         }
+    }
+}
+
+/// Draw the inline rename editor across the status row: a prompt, the text so
+/// far, a block cursor, then the key hints. No scrolling — the buffer is
+/// capped at Workspace.max_label, which always fits a sane terminal.
+fn drawRenamePrompt(self: *Self, row: u16, opts: RenderOpts) void {
+    const w = self.screen.width;
+    var col: u16 = 1;
+
+    var head_buf: [24]u8 = undefined;
+    const head = std.fmt.bufPrint(&head_buf, " rename {d}: ", .{
+        if (opts.rename_ws == 9) @as(u8, 0) else opts.rename_ws + 1,
+    }) catch " rename: ";
+    for (head) |ch| {
+        if (col >= w) return;
+        self.screen.setCell(row, col, ch, status_active_fg, status_active_bg, .{ .bold = true });
+        col += 1;
+    }
+
+    col += 1;
+    var it = std.unicode.Utf8Iterator{ .bytes = opts.rename_text, .i = 0 };
+    while (nextCodepoint(&it)) |cp| {
+        if (col >= w) return;
+        self.screen.setCell(row, col, cp, status_fg, status_bg, .{ .bold = true });
+        col += 1;
+    }
+    // Block cursor: the real terminal cursor is hidden for the whole TUI
+    // session, so without this the field looks inert while you type.
+    if (col < w) {
+        self.screen.setCell(row, col, ' ', status_bg, status_accent, .{});
+        col += 1;
+    }
+
+    // ASCII only: this loop feeds one BYTE per cell and flush() re-encodes
+    // each cell as UTF-8, so a multi-byte literal here renders as mojibake.
+    const hint = "  Enter save  |  empty clears  |  Esc cancel";
+    for (hint) |ch| {
+        if (col >= w) return;
+        self.screen.setCell(row, col, ch, status_dim, status_bg, .{});
+        col += 1;
     }
 }
 
@@ -863,4 +994,58 @@ test "TuiRenderer: a pane flush to an edge has no boundary beyond it" {
     const top_flush = Rect{ .x = 0, .y = 0, .width = 80, .height = 12 };
     try std.testing.expect(!touchesActive(top_flush, .horizontal, 0, 0, 80));
     try std.testing.expect(touchesActive(top_flush, .horizontal, 11, 0, 80));
+}
+
+test "TuiRenderer: utf8Cells counts codepoints, not bytes" {
+    try std.testing.expectEqual(@as(u16, 4), utf8Cells("code"));
+    try std.testing.expectEqual(@as(u16, 3), utf8Cells("\u{43a}\u{43e}\u{434}"));
+    try std.testing.expectEqual(@as(u16, 0), utf8Cells(""));
+    // A truncated sequence still occupies exactly one cell (U+FFFD), so the
+    // recorded hit zone can't drift from what was drawn.
+    try std.testing.expectEqual(@as(u16, 2), utf8Cells("a\xd0"));
+}
+
+test "TuiRenderer: status bar hit zones follow the drawn labels" {
+    const allocator = std.testing.allocator;
+    var screen = try TuiScreen.init(allocator, 10, 60);
+    defer screen.deinit(allocator);
+    var r = init(&screen, allocator, -1);
+
+    var mux = Multiplexer.init(allocator);
+    defer mux.deinit();
+    // Two occupied workspaces so both draw; ws 2 gets a multi-byte label.
+    try mux.layout_engine.workspaces[0].node_ids.append(allocator, 1);
+    try mux.layout_engine.workspaces[1].node_ids.append(allocator, 2);
+    mux.layout_engine.workspaces[1].setLabel("\u{43a}\u{43e}\u{434}");
+
+    r.drawStatusBar(&mux, .{});
+
+    // ws 0 is active and unnamed: "[1]" = 3 cells at col 1.
+    try std.testing.expectEqual(@as(u16, 1), r.ws_hit[0].x);
+    try std.testing.expectEqual(@as(u16, 3), r.ws_hit[0].w);
+    // ws 1 is named: 3 codepoints + 2 pad cells, immediately after.
+    try std.testing.expectEqual(@as(u16, 4), r.ws_hit[1].x);
+    try std.testing.expectEqual(@as(u16, 5), r.ws_hit[1].w);
+    // Unoccupied workspaces are not drawn, so they must not be clickable.
+    try std.testing.expectEqual(@as(u16, 0), r.ws_hit[2].w);
+    // The layout name is its own zone, past the workspaces.
+    try std.testing.expect(r.layout_hit.w > 0);
+    try std.testing.expect(r.layout_hit.x > r.ws_hit[1].x);
+
+    // The rename editor takes the whole row, so nothing else stays clickable.
+    r.drawStatusBar(&mux, .{ .rename_active = true, .rename_ws = 1, .rename_text = "dev" });
+    try std.testing.expectEqual(@as(u16, 0), r.ws_hit[0].w);
+    try std.testing.expectEqual(@as(u16, 0), r.layout_hit.w);
+}
+
+test "TuiRenderer: statusBarRow follows the bar's own visibility rule" {
+    const allocator = std.testing.allocator;
+    var screen = try TuiScreen.init(allocator, 10, 40);
+    defer screen.deinit(allocator);
+    const r = init(&screen, allocator, -1);
+
+    try std.testing.expectEqual(@as(?u16, 9), r.statusBarRow(.{}));
+    // Nested drops the bar — and with it every bar hit-test.
+    try std.testing.expectEqual(@as(?u16, null), r.statusBarRow(.{ .nested = true }));
+    try std.testing.expectEqual(@as(?u16, 9), r.statusBarRow(.{ .nested = true, .nested_bar = true }));
 }

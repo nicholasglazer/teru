@@ -37,11 +37,27 @@ pub const State = enum {
 
 pub const MAX_PARAMS = 16;
 pub const MAX_OSC_LEN = 256;
-/// OSC accumulation buffer — larger than the 256B title cap because OSC 52
-/// clipboard payloads carry base64-encoded selections. ~4KB of base64 ≈ 3KB of
-/// copied text, which covers a normal multi-line grab; longer selections
-/// truncate here rather than growing per-pane memory without bound.
-pub const MAX_OSC_BUF = 4096;
+
+/// Largest clipboard text one OSC 52 write may carry, decoded.
+///
+/// This is the SAME limit the sender uses (`tui.zig::copySelectionOsc52`),
+/// deliberately: OSC 52 is the only path a selection made inside a nested
+/// `teru -n` over SSH has to the real clipboard, and a receiver that accepts
+/// less than the sender emits loses the copy *silently* — no error reaches
+/// either end, the clipboard simply keeps its previous contents. The old
+/// 3 KB ceiling did exactly that to anything past ~12 lines of a wide pane.
+pub const MAX_OSC52_TEXT = 48 * 1024;
+
+/// OSC accumulation buffer — far larger than the 256B title cap because OSC 52
+/// payloads carry a base64-encoded selection (4 chars per 3 bytes), plus the
+/// `52;<targets>;` prefix. Sized so a full-size clipboard write can never
+/// truncate here; every other OSC is orders of magnitude shorter.
+///
+/// This costs ~114 KB per pane alongside `clipboard_buf`. That is deliberate:
+/// a pane already carries a multi-megabyte grid + scrollback, and the parser
+/// may not allocate (see CLAUDE.md), so a fixed buffer is the only way to hold
+/// a payload this size. Truncating instead would be free but wrong.
+pub const MAX_OSC_BUF = ((MAX_OSC52_TEXT + 2) / 3) * 4 + 16;
 
 state: State = .ground,
 grid: *Grid,
@@ -71,16 +87,17 @@ csi_prefix: u8 = 0,
 /// Intermediate byte (e.g., ' ', '!', '"', etc.)
 intermediate: u8 = 0,
 
-/// OSC string buffer
+/// OSC string buffer. `osc_len` is u32, not u16: MAX_OSC_BUF is sized from
+/// MAX_OSC52_TEXT and sits just past 64 KiB, so a u16 length would wrap.
 osc_buf: [MAX_OSC_BUF]u8 = @splat(0),
-osc_len: u16 = 0,
+osc_len: u32 = 0,
 
 /// OSC 52 clipboard: a program (including a nested teru relaying a mouse
 /// selection) asked to set the system clipboard. The parser decodes the
 /// base64 here and raises `clipboard_changed`; the compositor consumes it and
 /// writes the real Wayland clipboard, then clears the flag.
-clipboard_buf: [3072]u8 = @splat(0),
-clipboard_len: u16 = 0,
+clipboard_buf: [MAX_OSC52_TEXT]u8 = @splat(0),
+clipboard_len: u32 = 0,
 clipboard_changed: bool = false,
 
 /// Parsed title from OSC 0
@@ -892,8 +909,10 @@ fn finishOsc(self: *VtParser) void {
                 //     program (remote SSH peer, untrusted agent, `cat`ted file)
                 //     can exfiltrate whatever the user copied (passwords, tokens).
                 //     Only WRITE is honoured, matching kitty/wezterm defaults.
-                //   * Payload is capped at clipboard_buf.len (3 KB decoded);
-                //     an oversize/invalid base64 blob is dropped, not stashed.
+                //   * Payload is capped at MAX_OSC52_TEXT decoded — the same
+                //     limit the sender enforces, so a copy that fits on the
+                //     wire always fits here. An oversize or invalid base64
+                //     blob is dropped, not stashed.
                 //   * Control characters are stripped before the compositor
                 //     hands the text to the clipboard (see the strip loop below).
                 const sep = std.mem.indexOfScalar(u8, payload, ';') orelse return;
@@ -905,7 +924,7 @@ fn finishOsc(self: *VtParser) void {
                 Dec.decode(self.clipboard_buf[0..dlen], b64) catch return;
                 // Strip control chars (keep \t and \n) so a crafted payload can't
                 // smuggle escape sequences into whatever later pastes it.
-                var w: u16 = 0;
+                var w: u32 = 0;
                 for (self.clipboard_buf[0..dlen]) |c| {
                     if (c >= 0x20 or c == '\t' or c == '\n') {
                         self.clipboard_buf[w] = c;
@@ -2768,6 +2787,73 @@ test "OSC 0 sets title and title_changed flag" {
     parser.feed("\x1b]0;new title\x07");
     try std.testing.expect(parser.title_changed);
     try std.testing.expectEqualSlices(u8, "new title", parser.title[0..parser.title_len]);
+}
+
+test "OSC 52: a multi-screen selection survives — the 3 KB ceiling dropped it silently" {
+    const allocator = std.testing.allocator;
+    var grid = try Grid.init(allocator, 24, 80);
+    defer grid.deinit(allocator);
+    var parser = VtParser.init(allocator, &grid);
+
+    // 12 KB — one screenful of a wide pane, and four times the old cap. This
+    // is the regression: a nested `teru -n` over SSH relays its selection as
+    // OSC 52, and anything past ~3 KB used to be dropped mid-parse, leaving
+    // the clipboard on its PREVIOUS contents with no error at either end.
+    const text = try allocator.alloc(u8, 12 * 1024);
+    defer allocator.free(text);
+    for (text, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 26));
+
+    const Enc = std.base64.standard.Encoder;
+    const b64 = try allocator.alloc(u8, Enc.calcSize(text.len));
+    defer allocator.free(b64);
+    _ = Enc.encode(b64, text);
+
+    const seq = try std.mem.concat(allocator, u8, &.{ "\x1b]52;c;", b64, "\x1b\\" });
+    defer allocator.free(seq);
+    parser.feed(seq);
+
+    try std.testing.expect(parser.clipboard_changed);
+    try std.testing.expectEqual(text.len, parser.clipboard_len);
+    try std.testing.expectEqualSlices(u8, text, parser.clipboard_buf[0..parser.clipboard_len]);
+}
+
+test "OSC 52: sender and receiver agree on the limit, so a copy never half-arrives" {
+    // tui.zig::copySelectionOsc52 reads at most MAX_OSC52_TEXT and refuses
+    // anything longer rather than truncating. The accumulation buffer must
+    // therefore hold the base64 of a full-size payload plus its `52;c;`
+    // prefix, or the parser would clip a copy the sender considered valid.
+    const max_b64 = ((MAX_OSC52_TEXT + 2) / 3) * 4;
+    try std.testing.expect(MAX_OSC_BUF >= max_b64 + "52;c;".len);
+    // And the decode target must hold what that base64 expands back to.
+    const dummy: VtParser = .{ .grid = undefined, .allocator = undefined };
+    try std.testing.expectEqual(MAX_OSC52_TEXT, dummy.clipboard_buf.len);
+}
+
+test "OSC 52: an oversize payload is dropped, never truncated into the clipboard" {
+    const allocator = std.testing.allocator;
+    var grid = try Grid.init(allocator, 24, 80);
+    defer grid.deinit(allocator);
+    var parser = VtParser.init(allocator, &grid);
+
+    // Seed a known clipboard, then feed a payload past the cap. Half a
+    // selection silently replacing a good one is worse than a no-op.
+    parser.feed("\x1b]52;c;" ++ "aGVsbG8=" ++ "\x1b\\"); // "hello"
+    try std.testing.expectEqualSlices(u8, "hello", parser.clipboard_buf[0..parser.clipboard_len]);
+    parser.clipboard_changed = false;
+
+    const huge = try allocator.alloc(u8, MAX_OSC52_TEXT * 2);
+    defer allocator.free(huge);
+    @memset(huge, 'z');
+    const Enc = std.base64.standard.Encoder;
+    const b64 = try allocator.alloc(u8, Enc.calcSize(huge.len));
+    defer allocator.free(b64);
+    _ = Enc.encode(b64, huge);
+    const seq = try std.mem.concat(allocator, u8, &.{ "\x1b]52;c;", b64, "\x1b\\" });
+    defer allocator.free(seq);
+    parser.feed(seq);
+
+    try std.testing.expect(!parser.clipboard_changed);
+    try std.testing.expectEqualSlices(u8, "hello", parser.clipboard_buf[0..parser.clipboard_len]);
 }
 
 test "OSC 133 A/B/C/D parsing" {

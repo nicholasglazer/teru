@@ -13,7 +13,7 @@ For the full tool-by-tool reference (inputs, outputs, examples) see
 | Layer | What it's for | Protocol | File |
 |---|---|---|---|
 | **teru MCP** (20 tools) | Script a running terminal: panes, scrollback, sessions, broadcast, config live-edit | JSON-RPC 2.0 over Unix socket | `src/agent/McpServer.zig` |
-| **teruwm MCP** (37 tools) | Script a running compositor: windows, workspaces, bars, push widgets, hot-restart | JSON-RPC 2.0 over Unix socket | `src/compositor/WmMcpServer.zig` |
+| **teruwm MCP** (42 tools) | Script a running compositor: windows, workspaces, bars, push widgets, hot-restart | JSON-RPC 2.0 over Unix socket | `src/compositor/WmMcpServer.zig` |
 | **CustomPaneBackend** | Let Claude Code spawn/manage panes natively (no tmux) | 7-op JSON-RPC | `src/agent/PaneBackend.zig` |
 | **OSC 9999** | Let any running process declare itself an AI agent (border color, status bar) | VT escape sequences | `src/agent/protocol.zig` |
 
@@ -79,7 +79,7 @@ Every tool documented with params and behavior in
 
 ## 3. teruwm MCP — script the compositor
 
-37 tools. Socket `$XDG_RUNTIME_DIR/teruwm-mcp-$PID.sock`. Separate
+42 tools. Socket `$XDG_RUNTIME_DIR/teruwm-mcp-$PID.sock`. Separate
 process, separate socket.
 
 Use when you want to spawn windows, switch workspaces, change layouts,
