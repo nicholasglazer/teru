@@ -235,7 +235,7 @@ fn focusScratchpad(server: *Server, tp: *TerminalPane) void {
     server.focused_view = null;
     server.focused_xwayland = null;
     for (server.terminal_panes) |maybe_other| {
-        if (maybe_other) |other| if (other != tp) other.repaintBorderOnly();
+        if (maybe_other) |other| if (other != tp) other.repaintFocusOnly();
     }
     Focus.refreshAllBorders(server);
     // Focus raises floats/scratchpads (show() reparents to the root tail,
@@ -352,6 +352,7 @@ fn spawn(server: *Server, name: []const u8, ws: u8) ?u16 {
         server.zig_allocator.destroy(tp);
         return null;
     };
+    server.nodes.scene_tree[slot] = tp.scene_tree;
     server.nodes.floating[slot] = true;
     server.nodes.setScratchpad(slot, name);
     var auto_name_buf: [max_auto_name_len]u8 = undefined;

@@ -133,7 +133,8 @@ pub fn derive(server: *const Server, slot: u16) Chrome {
 /// Apply the derived border to one wayland slot. Touches the scene only when
 /// the diff key (geometry + derived Chrome) changed.
 fn applySlot(server: *Server, slot: u16) void {
-    if (server.nodes.kind[slot] != .wayland_surface) return;
+    const kind = server.nodes.kind[slot];
+    if (kind != .wayland_surface and kind != .terminal) return;
     const c = derive(server, slot);
     const w: u32 = if (c.show) server.nodes.width[slot] else 0;
     const h: u32 = if (c.show) server.nodes.height[slot] else 0;

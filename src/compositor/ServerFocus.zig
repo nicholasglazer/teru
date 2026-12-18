@@ -77,7 +77,7 @@ pub fn focusView(server: *Server, view: *XdgView) void {
     // stale solid cursor — and cycling back made two panes look focused at once.
     // (focusXwaylandSurface already does this for the X11 path.)
     for (server.terminal_panes) |maybe_tp| {
-        if (maybe_tp) |tp| tp.repaintBorderOnly();
+        if (maybe_tp) |tp| tp.repaintFocusOnly();
     }
     if (!was_focused) {
         std.log.scoped(.compositor).debug("focusView ran node={d} focused_terminal->null", .{view.node_id});
@@ -257,7 +257,7 @@ pub fn cycleFocusAll(server: *Server, forward: bool) void {
                             // terminal focused before that would keep a stale
                             // solid cursor (two panes looking focused at once).
                             for (server.terminal_panes) |maybe_other| {
-                                if (maybe_other) |other| other.repaintBorderOnly();
+                                if (maybe_other) |other| other.repaintFocusOnly();
                             }
                             refreshAllBorders(server);
                             if (server.bar) |b| {
@@ -285,7 +285,7 @@ pub fn cycleFocusAll(server: *Server, forward: bool) void {
 /// Re-derive every wayland/xwayland border from current focus.
 /// Thin alias for the single chrome pass (Chrome.zig) — kept because the
 /// focus-transition call sites use this name. Terminals handle their own
-/// borders via tp.repaintBorderOnly.
+/// borders via tp.repaintFocusOnly.
 pub fn refreshAllBorders(server: *Server) void {
     Chrome.applyAll(server);
 }
@@ -494,7 +494,7 @@ pub fn focusXwaylandSurface(server: *Server, xw: *wlr.wlr_xwayland_surface) void
     wlr.wlr_seat_keyboard_notify_enter(server.seat, target, keycodes, num_keycodes, modifiers);
 
     for (server.terminal_panes) |maybe_tp| {
-        if (maybe_tp) |tp| tp.repaintBorderOnly();
+        if (maybe_tp) |tp| tp.repaintFocusOnly();
     }
     if (server.bar) |b| _ = b.render(server);
 }
@@ -592,7 +592,7 @@ pub fn dropInvisibleExternalFocus(server: *Server) bool {
     if (dropped) {
         refreshAllBorders(server);
         for (server.terminal_panes) |maybe_tp| {
-            if (maybe_tp) |tp| tp.repaintBorderOnly();
+            if (maybe_tp) |tp| tp.repaintFocusOnly();
         }
         if (server.bar) |b| _ = b.render(server);
     }
@@ -622,7 +622,7 @@ fn focusFallbackFloat(server: *Server, ws_index: u8) void {
                     refreshAllBorders(server);
                     raiseIfFloating(server, nid);
                     for (server.terminal_panes) |maybe_tp| {
-                        if (maybe_tp) |t| t.repaintBorderOnly();
+                        if (maybe_tp) |t| t.repaintFocusOnly();
                     }
                     if (server.bar) |b| _ = b.render(server);
                 }
@@ -701,7 +701,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
                 // Border-only repaint — cells unchanged, only the
                 // focus-state colour flipped.
                 for (server.terminal_panes) |maybe_tp| {
-                    if (maybe_tp) |tp| tp.repaintBorderOnly();
+                    if (maybe_tp) |tp| tp.repaintFocusOnly();
                 }
                 return;
             } else if (server.nodes.xwayland_surface[slot]) |xw| {
@@ -712,7 +712,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
                 // hiding a scratchpad over Emacs left focus nowhere).
                 focusXwaylandSurface(server, xw);
                 for (server.terminal_panes) |maybe_tp| {
-                    if (maybe_tp) |tp| tp.repaintBorderOnly();
+                    if (maybe_tp) |tp| tp.repaintFocusOnly();
                 }
                 return;
             }
@@ -729,7 +729,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
 
     // Border repaint — cells haven't changed, only focus-state colour.
     for (server.terminal_panes) |maybe_tp| {
-        if (maybe_tp) |tp| tp.repaintBorderOnly();
+        if (maybe_tp) |tp| tp.repaintFocusOnly();
     }
     if (server.bar) |b| _ = b.render(server);
 }

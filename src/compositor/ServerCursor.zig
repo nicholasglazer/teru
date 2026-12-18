@@ -789,9 +789,9 @@ fn focusTerminalByNode(server: *Server, nid: u64) void {
     // Only the two panes whose focus flipped need a border repaint —
     // full tp.render() on N panes was ~N×300 µs of pointless SIMD.
     if (prev_focused) |prev| {
-        if (prev != tp) prev.repaintBorderOnly();
+        if (prev != tp) prev.repaintFocusOnly();
     }
-    tp.repaintBorderOnly();
+    tp.repaintFocusOnly();
     if (server.bar) |b| _ = b.render(server);
 }
 

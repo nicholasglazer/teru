@@ -405,7 +405,9 @@ pub fn applyPosition(self: *Node, slot: u16, x: i32, y: i32) void {
 /// scene_tree so they inherit position translations. Size 0 means no
 /// border — existing rects are destroyed to keep the scene sparse.
 pub fn setBorder(self: *Node, slot: u16, bw: u16, argb: u32) void {
-    if (self.kind[slot] != .wayland_surface) return;
+    // wayland/xwayland surfaces AND terminal panes (each has a scene_tree root
+    // for its content; the frame rects are children of it).
+    if (self.kind[slot] != .wayland_surface and self.kind[slot] != .terminal) return;
     const tree = self.scene_tree[slot] orelse return;
 
     if (bw == 0) {
