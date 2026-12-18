@@ -1,33 +1,30 @@
 //! Chrome — the single source of truth for window border frames.
 //!
-//! Prototype step 1: border frames for Wayland/XWayland nodes are *derived*
-//! from state (layout membership, focus, fullscreen, config) by one pure rule
-//! (`decide`), read from the compositor by one function (`derive`) and applied
-//! by one idempotent pass (`applyAll`). This replaces the scattered
-//! `Node.setBorder` / `Node.setBorderColor` / `Focus.refreshAllBorders` call
-//! sites that each re-implemented the smart-border rules.
+//! Border frames are *derived* state: one pure rule (`decide`) over layout
+//! membership, focus, fullscreen and config; one reader (`derive`) that pulls
+//! those inputs from the compositor; and one idempotent pass (`applyAll`) that
+//! diffs the derived Chrome against `Node.applied_chrome[slot]` and only then
+//! writes the scene-rect frame via `Node.setBorder`. Covers both Wayland /
+//! XWayland surfaces and terminal panes (each node has a scene_tree root for
+//! its content; the frame rects are children of it).
 //!
 //! Shape:  state -> derive() -> Chrome table -> diff vs applied_chrome -> scene
 //!
-//! Terminal panes still paint their border into their own framebuffer
-//! (TerminalPane.shouldDrawBorder / drawBorder). Step 2 moves them onto this
-//! pass too; until then `derive` answers "none" for non-wayland slots.
+//! Rules (`decide`):
+//!   * fullscreen node                       -> no frame
+//!   * wm_config.border_width == 0           -> no frame
+//!   * tiled node (in the layout's node_ids) -> frame iff the workspace has
+//!     > 1 tiled window (smart borders; a float sharing the workspace does
+//!     not count)
+//!   * float / scratchpad (not in node_ids)  -> frame iff another registered
+//!     node shares the workspace
+//!   * otherwise                             -> focused/unfocused colour
 //!
-//! Rules (must match the old arrangeWorkspace/compute block for wayland
-//! surfaces exactly, so step 1 is behaviour-preserving):
-//!   * fullscreen node                      -> no frame
-//!   * node not in its workspace's tiled    -> no frame (floats, hidden
-//!     node list (float / scratchpad)          scratchpads)
-//!   * workspace has <= 1 tiled window      -> no frame (smart borders; counts
-//!                                             TILED nodes only, not floats)
-//!   * wm_config.border_width == 0          -> no frame
-//!   * otherwise                            -> frame, focused/unfocused colour
-//!
-//! The pass is diff-driven: `Node.applied_chrome[slot]` remembers the last
-//! (width, height, border width, colour) actually written to the scene, and a
-//! slot is only touched again when that key or the derived Chrome changed —
-//! so calling `applyAll` unconditionally from every state-changing event is
-//! cheap and cannot leave a stale frame behind.
+//! Every state-changing event calls `applyAll` (arrange, focus change,
+//! enter/exit fullscreen, float toggle, scratchpad toggle, border_width
+//! change). The diff key is (node w, h, border width, colour) — a slot is
+//! touched again only when that key or the derived Chrome changed, so an
+//! unconditional call is cheap and cannot leave a stale frame behind.
 
 const std = @import("std");
 const Server = @import("Server.zig");
@@ -74,8 +71,7 @@ pub fn decide(s: RuleState) Chrome {
     };
 }
 
-/// The one place focused/unfocused colour is picked (TerminalPane.borderColor
-/// delegates here too).
+/// The one place focused/unfocused colour is picked.
 pub fn color(server: *const Server, focused: bool) u32 {
     return if (focused) server.wm_config.border_color_focused else server.wm_config.border_color_unfocused;
 }
@@ -99,8 +95,7 @@ pub fn isSlotFocused(server: *const Server, slot: u16) bool {
 
 /// Read the live compositor state for `slot` and derive its border.
 /// Covers both kinds: terminals use the same rule (they consume `show` and
-/// `color` via TerminalPane.shouldDrawBorder / borderColor; the scene-rect
-/// apply path below still only writes wayland/xwayland frames).
+/// and `color`; the same fields drive the scene-rect frame applied below.)
 pub fn derive(server: *const Server, slot: u16) Chrome {
     const kind = server.nodes.kind[slot];
     if (kind == .empty) return .{};
@@ -130,7 +125,7 @@ pub fn derive(server: *const Server, slot: u16) Chrome {
     return decide(st);
 }
 
-/// Apply the derived border to one wayland slot. Touches the scene only when
+/// Apply the derived border to one node (wayland surface or terminal pane). Touches the scene only when
 /// the diff key (geometry + derived Chrome) changed.
 fn applySlot(server: *Server, slot: u16) void {
     const kind = server.nodes.kind[slot];

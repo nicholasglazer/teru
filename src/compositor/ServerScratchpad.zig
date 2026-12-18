@@ -17,6 +17,7 @@ const teru = @import("teru");
 const Server = @import("Server.zig");
 const TerminalPane = @import("TerminalPane.zig");
 const NodeRegistry = @import("Node.zig");
+const Chrome = @import("Chrome.zig");
 const Focus = @import("ServerFocus.zig");
 const wlr = @import("wlr.zig");
 const Pane = teru.Pane;
@@ -237,7 +238,7 @@ fn focusScratchpad(server: *Server, tp: *TerminalPane) void {
     for (server.terminal_panes) |maybe_other| {
         if (maybe_other) |other| if (other != tp) other.repaintFocusOnly();
     }
-    Focus.refreshAllBorders(server);
+    Chrome.applyAll(server);
     // Focus raises floats/scratchpads (show() reparents to the root tail,
     // but a later-raised float could still be sitting above us).
     Focus.raiseIfFloating(server, tp.node_id);

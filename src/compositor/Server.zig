@@ -18,6 +18,7 @@ const Bar = @import("Bar.zig");
 const WmConfig = @import("WmConfig.zig");
 const WmMcpServer = @import("WmMcpServer.zig");
 const NodeRegistry = @import("Node.zig");
+const Chrome = @import("Chrome.zig");
 const Listeners = @import("ServerListeners.zig");
 const Input = @import("ServerInput.zig");
 const Cursor = @import("ServerCursor.zig");
@@ -1610,7 +1611,7 @@ pub fn spawnTerminal(self: *Server, ws: u8) void {
     self.focused_terminal = tp;
     self.focused_view = null;
     self.focused_xwayland = null;
-    Focus.refreshAllBorders(self);
+    Chrome.applyAll(self);
 
     // Re-render all panes (borders update for new focus)
     for (self.terminal_panes) |maybe_tp| {

@@ -35,6 +35,7 @@ const ServerDebounce = @import("ServerDebounce.zig");
 const Scratchpad = @import("ServerScratchpad.zig");
 const XdgView = @import("XdgView.zig");
 const Focus = @import("ServerFocus.zig");
+const Chrome = @import("Chrome.zig");
 const ServerClipboard = @import("ServerClipboard.zig");
 
 // ── Signal handlers ──────────────────────────────────────────
@@ -784,7 +785,7 @@ fn focusTerminalByNode(server: *Server, nid: u64) void {
     server.focused_terminal = tp;
     server.focused_view = null;
     server.focused_xwayland = null;
-    Focus.refreshAllBorders(server);
+    Chrome.applyAll(server);
     syncWsActiveIndex(server.layout_engine.getActiveWorkspace(), nid);
     // Only the two panes whose focus flipped need a border repaint —
     // full tp.render() on N panes was ~N×300 µs of pointless SIMD.

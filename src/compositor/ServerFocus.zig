@@ -69,7 +69,7 @@ pub fn focusView(server: *Server, view: *XdgView) void {
     server.focused_xwayland = null;
     server.focused_view = view;
     server.focused_terminal = null;
-    refreshAllBorders(server);
+    Chrome.applyAll(server);
     raiseIfFloating(server, view.node_id);
     // Repaint terminal cursors too: focusView nulls focused_terminal, so any
     // terminal that held focus (solid cursor) must drop to hollow. Without this,
@@ -259,7 +259,7 @@ pub fn cycleFocusAll(server: *Server, forward: bool) void {
                             for (server.terminal_panes) |maybe_other| {
                                 if (maybe_other) |other| other.repaintFocusOnly();
                             }
-                            refreshAllBorders(server);
+                            Chrome.applyAll(server);
                             if (server.bar) |b| {
                                 b.dirty = true;
                                 _ = b.render(server);
@@ -280,14 +280,6 @@ pub fn cycleFocusAll(server: *Server, forward: bool) void {
             .empty => {},
         }
     }
-}
-
-/// Re-derive every wayland/xwayland border from current focus.
-/// Thin alias for the single chrome pass (Chrome.zig) — kept because the
-/// focus-transition call sites use this name. Terminals handle their own
-/// borders via tp.repaintFocusOnly.
-pub fn refreshAllBorders(server: *Server) void {
-    Chrome.applyAll(server);
 }
 
 /// Node id of the focused window across ALL THREE focus authorities:
@@ -484,7 +476,7 @@ pub fn focusXwaylandSurface(server: *Server, xw: *wlr.wlr_xwayland_surface) void
     server.focused_xwayland = xw;
     server.focused_view = null;
     server.focused_terminal = null;
-    refreshAllBorders(server);
+    Chrome.applyAll(server);
     if (focusedNodeId(server)) |nid| raiseIfFloating(server, nid);
 
     const kb_opt = wlr.miozu_seat_get_keyboard(server.seat);
@@ -590,7 +582,7 @@ pub fn dropInvisibleExternalFocus(server: *Server) bool {
     }
 
     if (dropped) {
-        refreshAllBorders(server);
+        Chrome.applyAll(server);
         for (server.terminal_panes) |maybe_tp| {
             if (maybe_tp) |tp| tp.repaintFocusOnly();
         }
@@ -619,7 +611,7 @@ fn focusFallbackFloat(server: *Server, ws_index: u8) void {
             .terminal => {
                 if (server.terminalPaneById(nid)) |tp| {
                     server.focused_terminal = tp;
-                    refreshAllBorders(server);
+                    Chrome.applyAll(server);
                     raiseIfFloating(server, nid);
                     for (server.terminal_panes) |maybe_tp| {
                         if (maybe_tp) |t| t.repaintFocusOnly();
@@ -660,7 +652,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
         //     depend on stale pointers surviving the trip.
         if (server.focused_terminal != null) {
             server.focused_terminal = null;
-            refreshAllBorders(server);
+            Chrome.applyAll(server);
         }
         _ = dropInvisibleExternalFocus(server);
         if (server.focused_terminal == null and server.focused_view == null and server.focused_xwayland == null) {
@@ -682,7 +674,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
                 server.focused_terminal = tp;
                 server.focused_view = null;
                 server.focused_xwayland = null;
-                refreshAllBorders(server);
+                Chrome.applyAll(server);
                 raiseIfFloating(server, tp.node_id);
                 found = true;
                 break;
