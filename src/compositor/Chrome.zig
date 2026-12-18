@@ -46,22 +46,38 @@ pub const RuleState = struct {
     fullscreen: bool = false,
     in_tiled_list: bool = false,
     tiled_count: usize = 0,
+    /// Registered nodes on the workspace, this one included (floats and
+    /// scratchpads too). Only consulted for nodes not in the tiled list.
+    ws_node_count: usize = 0,
     border_width: u16 = 0,
     color_focused: u32 = 0,
     color_unfocused: u32 = 0,
 };
 
-/// Pure border rule — the whole smart-border policy in one switch-free place.
+/// Pure border rule — the whole smart-border policy in one place.
+///   * fullscreen            -> no frame
+///   * tiled (in tiled list) -> frame iff the workspace has > 1 tiled window
+///                              (smart borders: a lone tile carries none; a
+///                              float sharing the workspace doesn't count)
+///   * float / scratchpad    -> frame iff something else shares the workspace
+///                              (ws_node_count > 1) — keeps focus visible
+///                              between a shown scratchpad and a lone tile
 pub fn decide(s: RuleState) Chrome {
     if (s.fullscreen) return .{};
-    if (!s.in_tiled_list) return .{};
-    if (s.tiled_count <= 1) return .{};
     if (s.border_width == 0) return .{};
+    const show = if (s.in_tiled_list) s.tiled_count > 1 else s.ws_node_count > 1;
+    if (!show) return .{};
     return .{
         .show = true,
         .width = s.border_width,
         .color = if (s.focused) s.color_focused else s.color_unfocused,
     };
+}
+
+/// The one place focused/unfocused colour is picked (TerminalPane.borderColor
+/// delegates here too).
+pub fn color(server: *const Server, focused: bool) u32 {
+    return if (focused) server.wm_config.border_color_focused else server.wm_config.border_color_unfocused;
 }
 
 /// True if `slot` is the currently-focused window (xdg view or xwayland
@@ -82,18 +98,25 @@ pub fn isSlotFocused(server: *const Server, slot: u16) bool {
 }
 
 /// Read the live compositor state for `slot` and derive its border.
-/// Non-wayland slots (terminals) answer "none": they still paint their own.
+/// Covers both kinds: terminals use the same rule (they consume `show` and
+/// `color` via TerminalPane.shouldDrawBorder / borderColor; the scene-rect
+/// apply path below still only writes wayland/xwayland frames).
 pub fn derive(server: *const Server, slot: u16) Chrome {
-    if (server.nodes.kind[slot] != .wayland_surface) return .{};
+    const kind = server.nodes.kind[slot];
+    if (kind == .empty) return .{};
     const nid = server.nodes.node_id[slot];
     var st = RuleState{
-        .focused = isSlotFocused(server, slot),
+        .focused = if (kind == .terminal)
+            (if (server.focused_terminal) |ft| ft.node_id == nid else false)
+        else
+            isSlotFocused(server, slot),
         .fullscreen = if (server.fullscreen_node) |fs| fs == nid else false,
         .border_width = server.wm_config.border_width,
         .color_focused = server.wm_config.border_color_focused,
         .color_unfocused = server.wm_config.border_color_unfocused,
     };
     const ws = server.nodes.workspace[slot];
+    st.ws_node_count = server.nodes.countInWorkspace(ws);
     if (ws < server.layout_engine.workspaces.len) {
         const tiled = server.layout_engine.workspaces[ws].node_ids.items;
         st.tiled_count = tiled.len;
@@ -184,13 +207,34 @@ test "decide: fullscreen suppresses the frame even in a shared workspace" {
     }).show);
 }
 
-test "decide: floats and hidden scratchpads (not in tiled list) get no frame" {
+test "decide: tiled smart-borders count tiled windows only (a float does not count)" {
     try testing.expect(!decide(.{
+        .in_tiled_list = true,
+        .tiled_count = 1,
+        .ws_node_count = 2, // lone tile + a float on the same workspace
+        .focused = true,
+        .border_width = 2,
+    }).show);
+}
+
+test "decide: float/scratchpad gets a frame only while something else shares the workspace" {
+    const base = RuleState{
         .in_tiled_list = false,
         .tiled_count = 3,
         .focused = true,
         .border_width = 2,
-    }).show);
+        .color_focused = 0xFFFF7733,
+        .color_unfocused = 0xFF3a3d44,
+    };
+    var alone = base;
+    alone.ws_node_count = 1;
+    try testing.expect(!decide(alone).show);
+
+    var shared = base;
+    shared.ws_node_count = 2;
+    const c = decide(shared);
+    try testing.expect(c.show);
+    try testing.expectEqual(@as(u32, 0xFFFF7733), c.color);
 }
 
 test "decide: border_width 0 disables the frame" {

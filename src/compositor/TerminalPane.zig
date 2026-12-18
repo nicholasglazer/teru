@@ -20,6 +20,7 @@ const compat = teru.compat;
 const wlr = @import("wlr.zig");
 const Server = @import("Server.zig");
 const Reaper = @import("Reaper.zig");
+const ChromeRule = @import("Chrome.zig"); // the shared border policy (name `Chrome` is the pane's applied-chrome cache)
 
 const TerminalPane = @This();
 
@@ -838,22 +839,16 @@ pub fn render(self: *TerminalPane) void {
     // screenshot of a busy pane can't defer its next legitimate vsync paint.
 }
 
-/// Smart borders: suppress the focus border when this pane is the only
-/// window on its workspace. Follows xmonad's smartBorders — a border
-/// around the sole visible window carries no information. Scratchpads
-/// (not in NodeRegistry) always keep their border so focus between a
-/// scratchpad and a lone tiled pane stays visible.
+/// Smart borders: the decision is the shared Chrome rule (Chrome.zig) — the
+/// same `decide()` a wayland/xwayland window goes through: fullscreen -> no
+/// frame; tiled pane -> frame iff the workspace has > 1 tiled window;
+/// float/scratchpad -> frame iff something else shares the workspace.
+/// Only the paint is still terminal-local (drawBorder into the framebuffer);
+/// a pane not yet in the node registry (scratchpad spawn, before addTerminal)
+/// keeps its frame.
 fn shouldDrawBorder(self: *TerminalPane) bool {
-    // A fullscreen pane fills the whole output — never frame it, even though
-    // other windows still share its (now-hidden) workspace. Without this a
-    // fullscreen terminal with a second window in the workspace kept its 2px
-    // smart border — the terminal-side twin of the wayland-surface
-    // border-on-fullscreen bug (enterFullscreen zeroes scene-rect borders,
-    // but terminal borders are painted into the grid by this path).
-    if (self.server.fullscreen_node == self.node_id) return false;
     const slot = self.server.nodes.findById(self.node_id) orelse return true;
-    const ws = self.server.nodes.workspace[slot];
-    return self.server.nodes.countInWorkspace(ws) > 1;
+    return ChromeRule.derive(self.server, slot).show;
 }
 
 fn drawBorder(self: *TerminalPane, color: u32) void {
@@ -888,11 +883,7 @@ fn drawBorder(self: *TerminalPane, color: u32) void {
 /// XwaylandView already use, so Wayland clients and native terminal
 /// panes get identical chrome.
 pub fn borderColor(self: *const TerminalPane) u32 {
-    const is_focused = (self.server.focused_terminal == self);
-    return if (is_focused)
-        self.server.wm_config.border_color_focused
-    else
-        self.server.wm_config.border_color_unfocused;
+    return ChromeRule.color(self.server, self.server.focused_terminal == self);
 }
 
 pub fn setVisible(self: *TerminalPane, visible: bool) void {
