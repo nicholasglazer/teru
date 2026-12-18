@@ -32,6 +32,17 @@ pub const Kind = enum(u8) {
     wayland_surface, // backed by a wlr_xdg_toplevel (GPU-composited)
 };
 
+/// Diff key for the Chrome border pass (Chrome.zig): the geometry + border
+/// actually written to the scene for this slot last time. `applySlot` only
+/// touches `border_rects` again when the freshly derived Chrome or the
+/// node's size differs from this. Zeroed on slot allocation and removal.
+pub const AppliedChrome = struct {
+    w: u32 = 0,
+    h: u32 = 0,
+    bw: u16 = 0,
+    color: u32 = 0,
+};
+
 // ── Struct-of-Arrays storage ───────────────────────────────────
 // Layout calculation only touches pos/size arrays (64 bytes per 8 nodes).
 // Kind and surface pointers are cold data — only accessed on focus change
@@ -66,6 +77,9 @@ xwayland_surface: [max_nodes]?*wlr.wlr_xwayland_surface = @splat(null),
 // left. Null entries mean no border (border_width = 0 or
 // allocation failed at create time).
 border_rects: [max_nodes][4]?*wlr.wlr_scene_rect = @splat(@splat(null)),
+// What the Chrome pass (Chrome.zig) last applied to border_rects[slot].
+// See AppliedChrome; reset on add and remove.
+applied_chrome: [max_nodes]AppliedChrome = @splat(.{}),
 // Back-pointer to the XdgView owning this slot. Stored as *anyopaque
 // to avoid a Node↔XdgView import cycle (XdgView imports Server imports
 // Node). Click-to-focus + Win+X need this to resolve the node_id under
@@ -132,6 +146,7 @@ pub fn addSurface(self: *Node, allocator: std.mem.Allocator, id: u64, ws: u8, to
     self.xwayland_surface[slot] = null;
     self.scene_tree[slot] = tree;
     self.xdg_view[slot] = view;
+    self.applied_chrome[slot] = .{};
     self.pos_x[slot] = 0;
     self.pos_y[slot] = 0;
     self.width[slot] = 0;
@@ -155,6 +170,7 @@ pub fn addTerminal(self: *Node, allocator: std.mem.Allocator, id: u64, ws: u8) ?
     self.workspace[slot] = ws;
     self.xdg_toplevel[slot] = null;
     self.scene_tree[slot] = null;
+    self.applied_chrome[slot] = .{};
     self.pos_x[slot] = 0;
     self.pos_y[slot] = 0;
     self.width[slot] = 0;
@@ -190,6 +206,7 @@ pub fn remove(self: *Node, id: u64) bool {
     // scene_destroy_listener) nulls border_rects[slot] before we get
     // here; destroyBorderRects skips null entries.
     self.destroyBorderRects(@intCast(i));
+    self.applied_chrome[i] = .{};
     self.kind[i] = .empty;
     self.node_id[i] = 0;
     self.scene_tree[i] = null;
@@ -425,15 +442,6 @@ pub fn setBorder(self: *Node, slot: u16, bw: u16, argb: u32) void {
                 wlr.wlr_scene_node_set_position(wlr.miozu_scene_rect_node(rect), spec.x, spec.y);
             }
         }
-    }
-}
-
-/// Update colour only — used on focus flip without a geometry change.
-pub fn setBorderColor(self: *Node, slot: u16, argb: u32) void {
-    if (self.kind[slot] != .wayland_surface) return;
-    const color = argbToFloats(argb);
-    for (self.border_rects[slot]) |maybe_rect| {
-        if (maybe_rect) |rect| wlr.wlr_scene_rect_set_color(rect, &color);
     }
 }
 

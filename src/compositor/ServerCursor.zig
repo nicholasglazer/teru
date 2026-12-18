@@ -607,12 +607,12 @@ fn tryBeginFloatDrag(server: *Server, button: u32, cx: f64, cy: f64) bool {
         server.nodes.floating[slot] = true;
         server.layout_engine.workspaces[server.layout_engine.active_workspace].removeNode(nid);
         server.nodes.applyRect(slot, fx, fy, float_w, float_h);
-        // Leaving the tiling list: destroy the tile-geometry border frame,
-        // or it survives as orphaned rects that arrange never touches again.
-        server.nodes.setBorder(slot, 0, 0);
         if (server.nodes.kind[slot] == .terminal) {
             if (server.terminalPaneById(nid)) |tp| tp.resize(float_w, float_h);
         }
+        // Leaving the tiled list drops the frame automatically: Chrome.derive
+        // answers "none" for a node not in node_ids, and the arrange below
+        // runs the chrome pass.
         server.arrangeworkspace(server.layout_engine.active_workspace);
     }
 

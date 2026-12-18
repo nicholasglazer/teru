@@ -25,4 +25,5 @@ test {
     _ = @import("ServerCursor.zig"); // zoomStepsForDiscrete (v120) test
     _ = @import("ServerDebounce.zig"); // pointer chatter guard state machine
     _ = @import("Launcher.zig"); // case-insensitive app filter
+    _ = @import("Chrome.zig"); // border policy (pure decide() tests)
 }

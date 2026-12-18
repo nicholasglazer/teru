@@ -17,6 +17,7 @@ const Server = @import("Server.zig");
 const TerminalPane = @import("TerminalPane.zig");
 const ServerFont = @import("ServerFont.zig");
 const NodeRegistry = @import("Node.zig");
+const Chrome = @import("Chrome.zig");
 const KeysOsd = @import("KeysOsd.zig");
 const klava = @import("klava");
 const tools = teru.McpTools;
@@ -764,6 +765,9 @@ fn toolSetConfig(self: *WmMcpServer, key: []const u8, value: []const u8, buf: []
     } else if (std.mem.eql(u8, key, "border_width")) {
         cfg.border_width = std.fmt.parseInt(u16, value, 10) catch
             return jsonRpcError(buf, id, -32602, "Invalid border_width value");
+        // Re-derive borders now: previously a border_width change only took
+        // effect at the next arrange. The chrome pass diffs, so this is cheap.
+        Chrome.applyAll(self.server);
     } else if (std.mem.eql(u8, key, "bg_color") or std.mem.eql(u8, key, "bg")) {
         var v = value;
         if (v.len > 0 and v[0] == '#') v = v[1..];

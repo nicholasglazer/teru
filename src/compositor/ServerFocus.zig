@@ -22,6 +22,7 @@ const wlr = @import("wlr.zig");
 const Server = @import("Server.zig");
 const XdgView = @import("XdgView.zig");
 const NodeRegistry = @import("Node.zig");
+const Chrome = @import("Chrome.zig");
 
 /// Focus an xdg view — activate its toplevel, route keyboard focus.
 ///
@@ -281,31 +282,12 @@ pub fn cycleFocusAll(server: *Server, forward: bool) void {
     }
 }
 
-/// Recolour every wayland/xwayland border rect based on current focus.
-/// Terminals handle their own borders via tp.repaintBorderOnly — this
-/// only touches xdg / xwayland slots. Cheap enough to call on every
-/// focus flip (N surfaces, no allocations).
+/// Re-derive every wayland/xwayland border from current focus.
+/// Thin alias for the single chrome pass (Chrome.zig) — kept because the
+/// focus-transition call sites use this name. Terminals handle their own
+/// borders via tp.repaintBorderOnly.
 pub fn refreshAllBorders(server: *Server) void {
-    var i: u16 = 0;
-    while (i < NodeRegistry.max_nodes) : (i += 1) {
-        if (server.nodes.kind[i] != .wayland_surface) continue;
-        var focused = false;
-        if (server.focused_view) |view| {
-            if (server.nodes.xdg_view[i]) |opaque_view| {
-                if (@intFromPtr(view) == @intFromPtr(opaque_view)) focused = true;
-            }
-        }
-        if (server.focused_xwayland) |xw| {
-            if (server.nodes.xwayland_surface[i]) |slot_xw| {
-                if (@intFromPtr(xw) == @intFromPtr(slot_xw)) focused = true;
-            }
-        }
-        const color = if (focused)
-            server.wm_config.border_color_focused
-        else
-            server.wm_config.border_color_unfocused;
-        server.nodes.setBorderColor(i, color);
-    }
+    Chrome.applyAll(server);
 }
 
 /// Node id of the focused window across ALL THREE focus authorities:
