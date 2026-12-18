@@ -22,6 +22,7 @@ const wlr = @import("wlr.zig");
 const Server = @import("Server.zig");
 const XdgView = @import("XdgView.zig");
 const NodeRegistry = @import("Node.zig");
+const Chrome = @import("Chrome.zig");
 
 /// Focus an xdg view — activate its toplevel, route keyboard focus.
 ///
@@ -68,7 +69,7 @@ pub fn focusView(server: *Server, view: *XdgView) void {
     server.focused_xwayland = null;
     server.focused_view = view;
     server.focused_terminal = null;
-    refreshAllBorders(server);
+    Chrome.applyAll(server);
     raiseIfFloating(server, view.node_id);
     // Repaint terminal cursors too: focusView nulls focused_terminal, so any
     // terminal that held focus (solid cursor) must drop to hollow. Without this,
@@ -76,7 +77,7 @@ pub fn focusView(server: *Server, view: *XdgView) void {
     // stale solid cursor — and cycling back made two panes look focused at once.
     // (focusXwaylandSurface already does this for the X11 path.)
     for (server.terminal_panes) |maybe_tp| {
-        if (maybe_tp) |tp| tp.repaintBorderOnly();
+        if (maybe_tp) |tp| tp.repaintFocusOnly();
     }
     if (!was_focused) {
         std.log.scoped(.compositor).debug("focusView ran node={d} focused_terminal->null", .{view.node_id});
@@ -256,9 +257,9 @@ pub fn cycleFocusAll(server: *Server, forward: bool) void {
                             // terminal focused before that would keep a stale
                             // solid cursor (two panes looking focused at once).
                             for (server.terminal_panes) |maybe_other| {
-                                if (maybe_other) |other| other.repaintBorderOnly();
+                                if (maybe_other) |other| other.repaintFocusOnly();
                             }
-                            refreshAllBorders(server);
+                            Chrome.applyAll(server);
                             if (server.bar) |b| {
                                 b.dirty = true;
                                 _ = b.render(server);
@@ -278,33 +279,6 @@ pub fn cycleFocusAll(server: *Server, forward: bool) void {
             },
             .empty => {},
         }
-    }
-}
-
-/// Recolour every wayland/xwayland border rect based on current focus.
-/// Terminals handle their own borders via tp.repaintBorderOnly — this
-/// only touches xdg / xwayland slots. Cheap enough to call on every
-/// focus flip (N surfaces, no allocations).
-pub fn refreshAllBorders(server: *Server) void {
-    var i: u16 = 0;
-    while (i < NodeRegistry.max_nodes) : (i += 1) {
-        if (server.nodes.kind[i] != .wayland_surface) continue;
-        var focused = false;
-        if (server.focused_view) |view| {
-            if (server.nodes.xdg_view[i]) |opaque_view| {
-                if (@intFromPtr(view) == @intFromPtr(opaque_view)) focused = true;
-            }
-        }
-        if (server.focused_xwayland) |xw| {
-            if (server.nodes.xwayland_surface[i]) |slot_xw| {
-                if (@intFromPtr(xw) == @intFromPtr(slot_xw)) focused = true;
-            }
-        }
-        const color = if (focused)
-            server.wm_config.border_color_focused
-        else
-            server.wm_config.border_color_unfocused;
-        server.nodes.setBorderColor(i, color);
     }
 }
 
@@ -502,7 +476,7 @@ pub fn focusXwaylandSurface(server: *Server, xw: *wlr.wlr_xwayland_surface) void
     server.focused_xwayland = xw;
     server.focused_view = null;
     server.focused_terminal = null;
-    refreshAllBorders(server);
+    Chrome.applyAll(server);
     if (focusedNodeId(server)) |nid| raiseIfFloating(server, nid);
 
     const kb_opt = wlr.miozu_seat_get_keyboard(server.seat);
@@ -512,7 +486,7 @@ pub fn focusXwaylandSurface(server: *Server, xw: *wlr.wlr_xwayland_surface) void
     wlr.wlr_seat_keyboard_notify_enter(server.seat, target, keycodes, num_keycodes, modifiers);
 
     for (server.terminal_panes) |maybe_tp| {
-        if (maybe_tp) |tp| tp.repaintBorderOnly();
+        if (maybe_tp) |tp| tp.repaintFocusOnly();
     }
     if (server.bar) |b| _ = b.render(server);
 }
@@ -608,9 +582,9 @@ pub fn dropInvisibleExternalFocus(server: *Server) bool {
     }
 
     if (dropped) {
-        refreshAllBorders(server);
+        Chrome.applyAll(server);
         for (server.terminal_panes) |maybe_tp| {
-            if (maybe_tp) |tp| tp.repaintBorderOnly();
+            if (maybe_tp) |tp| tp.repaintFocusOnly();
         }
         if (server.bar) |b| _ = b.render(server);
     }
@@ -637,10 +611,10 @@ fn focusFallbackFloat(server: *Server, ws_index: u8) void {
             .terminal => {
                 if (server.terminalPaneById(nid)) |tp| {
                     server.focused_terminal = tp;
-                    refreshAllBorders(server);
+                    Chrome.applyAll(server);
                     raiseIfFloating(server, nid);
                     for (server.terminal_panes) |maybe_tp| {
-                        if (maybe_tp) |t| t.repaintBorderOnly();
+                        if (maybe_tp) |t| t.repaintFocusOnly();
                     }
                     if (server.bar) |b| _ = b.render(server);
                 }
@@ -678,7 +652,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
         //     depend on stale pointers surviving the trip.
         if (server.focused_terminal != null) {
             server.focused_terminal = null;
-            refreshAllBorders(server);
+            Chrome.applyAll(server);
         }
         _ = dropInvisibleExternalFocus(server);
         if (server.focused_terminal == null and server.focused_view == null and server.focused_xwayland == null) {
@@ -700,7 +674,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
                 server.focused_terminal = tp;
                 server.focused_view = null;
                 server.focused_xwayland = null;
-                refreshAllBorders(server);
+                Chrome.applyAll(server);
                 raiseIfFloating(server, tp.node_id);
                 found = true;
                 break;
@@ -719,7 +693,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
                 // Border-only repaint — cells unchanged, only the
                 // focus-state colour flipped.
                 for (server.terminal_panes) |maybe_tp| {
-                    if (maybe_tp) |tp| tp.repaintBorderOnly();
+                    if (maybe_tp) |tp| tp.repaintFocusOnly();
                 }
                 return;
             } else if (server.nodes.xwayland_surface[slot]) |xw| {
@@ -730,7 +704,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
                 // hiding a scratchpad over Emacs left focus nowhere).
                 focusXwaylandSurface(server, xw);
                 for (server.terminal_panes) |maybe_tp| {
-                    if (maybe_tp) |tp| tp.repaintBorderOnly();
+                    if (maybe_tp) |tp| tp.repaintFocusOnly();
                 }
                 return;
             }
@@ -747,7 +721,7 @@ pub fn updateFocusedTerminal(server: *Server) void {
 
     // Border repaint — cells haven't changed, only focus-state colour.
     for (server.terminal_panes) |maybe_tp| {
-        if (maybe_tp) |tp| tp.repaintBorderOnly();
+        if (maybe_tp) |tp| tp.repaintFocusOnly();
     }
     if (server.bar) |b| _ = b.render(server);
 }

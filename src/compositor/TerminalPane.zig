@@ -42,6 +42,10 @@ pane: Pane,
 renderer: SoftwareRenderer,
 pixel_buffer: *wlr.wlr_buffer,
 scene_buffer: *wlr.wlr_scene_buffer,
+/// Per-pane scene tree (child of the root scene tree): wraps the content
+/// buffer and carries the compositor-owned border rects (Node.setBorder /
+/// Chrome pass), so position, visibility and raise apply to both together.
+scene_tree: *wlr.wlr_scene_tree,
 node_id: u64,
 event_source: ?*wlr.wl_event_source = null,
 read_buf: [8192]u8 = undefined,
@@ -88,13 +92,12 @@ visible: bool = true,
 /// sync-hold timeout and render immediately.
 sync_flushed: bool = false,
 
-/// Chrome (cursor style + focus border) actually painted into the
-/// framebuffer (null before first paint). See `Chrome` below the fields.
-/// Focus churn calls repaintBorderOnly on EVERY pane (updateFocusedTerminal /
-/// refresh loops), and each call used to commit full-buffer damage — a whole
-/// texture re-upload per pane per focus flip / workspace switch, even for the
-/// N-2 panes whose chrome didn't change. Comparing against this skips those.
-applied_chrome: ?Chrome = null,
+/// Cursor focus style (solid/hollow) actually painted into the framebuffer
+/// (null before first paint). Focus churn calls repaintFocusOnly on EVERY
+/// pane (updateFocusedTerminal / refresh loops) and each call commits
+/// full-buffer damage; comparing against this keeps the N-2 panes that
+/// didn't flip free.
+applied_focused: ?bool = null,
 
 // Mouse-driven text selection state. Populated by
 // ServerCursor.processCursorButton / processCursorMotion when the
@@ -105,13 +108,6 @@ applied_chrome: ?Chrome = null,
 // highlight overlay via SoftwareRenderer.renderDirtyWithSelection.
 selection: Selection = .{},
 mouse: MouseState = .{},
-
-/// The pane's non-cell chrome: cursor style (solid/hollow) + focus border.
-/// Focus churn calls repaintBorderOnly on EVERY pane (updateFocusedTerminal /
-/// refresh loops), and each call used to commit full-buffer damage — a whole
-/// texture re-upload per pane per focus flip / workspace switch, even for the
-/// N-2 panes whose chrome didn't change. `applied_chrome` comparisons skip those.
-const Chrome = struct { focused: bool, has_border: bool, color: u32 };
 
 // ── Construction ───────────────────────────────────────────────
 
@@ -143,13 +139,17 @@ fn initWithSpawn(server: *Server, rows: u16, cols: u16, spawn_config: Pane.Spawn
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
-    const scene_buffer = wlr.wlr_scene_buffer_create(scene_tree_root, pixel_buffer) orelse {
+    const pane_tree = wlr.wlr_scene_tree_create(scene_tree_root) orelse {
+        wlr.wlr_buffer_drop(pixel_buffer);
+        return null;
+    };
+    const scene_buffer = wlr.wlr_scene_buffer_create(pane_tree, pixel_buffer) orelse {
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
 
     var pane = Pane.init(allocator, rows, cols, server.next_node_id, spawn_config) catch {
-        if (wlr.miozu_scene_buffer_node(scene_buffer)) |node| wlr.wlr_scene_node_destroy(node);
+        if (wlr.miozu_scene_tree_node(pane_tree)) |node| wlr.wlr_scene_node_destroy(node);
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
@@ -159,7 +159,7 @@ fn initWithSpawn(server: *Server, rows: u16, cols: u16, spawn_config: Pane.Spawn
         // the corpse (there is no global waitpid(-1) — see Reaper.zig).
         if (pane.childPid()) |shell_pid| Reaper.track(shell_pid);
         pane.deinit(allocator);
-        if (wlr.miozu_scene_buffer_node(scene_buffer)) |node| wlr.wlr_scene_node_destroy(node);
+        if (wlr.miozu_scene_tree_node(pane_tree)) |node| wlr.wlr_scene_node_destroy(node);
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
@@ -190,7 +190,7 @@ fn initWithSpawn(server: *Server, rows: u16, cols: u16, spawn_config: Pane.Spawn
     const tp = allocator.create(TerminalPane) catch {
         if (pane.childPid()) |shell_pid| Reaper.track(shell_pid);
         pane.deinit(allocator);
-        if (wlr.miozu_scene_buffer_node(scene_buffer)) |node| wlr.wlr_scene_node_destroy(node);
+        if (wlr.miozu_scene_tree_node(pane_tree)) |node| wlr.wlr_scene_node_destroy(node);
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
@@ -204,6 +204,7 @@ fn initWithSpawn(server: *Server, rows: u16, cols: u16, spawn_config: Pane.Spawn
         .renderer = renderer,
         .pixel_buffer = pixel_buffer,
         .scene_buffer = scene_buffer,
+        .scene_tree = pane_tree,
         .node_id = node_id,
     };
 
@@ -243,6 +244,8 @@ pub fn createWithSpawn(server: *Server, ws: u8, rows: u16, cols: u16, spawn_conf
 
     // Auto-name: "term-{ws}-{id}"
     if (slot) |s| {
+        // The pane tree is the node's scene root (border rects hang off it).
+        server.nodes.scene_tree[s] = tp.scene_tree;
         var name_buf: [32]u8 = undefined;
         const auto_name = std.fmt.bufPrint(&name_buf, "term-{d}-{d}", .{ ws, tp.node_id }) catch "term";
         server.nodes.setName(s, auto_name);
@@ -273,13 +276,17 @@ pub fn createRestored(server: *Server, ws: u8, pane: *Pane) ?*TerminalPane {
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
-    const scene_buffer = wlr.wlr_scene_buffer_create(scene_tree_root, pixel_buffer) orelse {
+    const pane_tree = wlr.wlr_scene_tree_create(scene_tree_root) orelse {
+        wlr.wlr_buffer_drop(pixel_buffer);
+        return null;
+    };
+    const scene_buffer = wlr.wlr_scene_buffer_create(pane_tree, pixel_buffer) orelse {
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
 
     var renderer = SoftwareRenderer.initWithScheme(allocator, pixel_w, pixel_h, cell_w, cell_h, server.color_scheme) catch {
-        if (wlr.miozu_scene_buffer_node(scene_buffer)) |node| wlr.wlr_scene_node_destroy(node);
+        if (wlr.miozu_scene_tree_node(pane_tree)) |node| wlr.wlr_scene_node_destroy(node);
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
@@ -306,7 +313,7 @@ pub fn createRestored(server: *Server, ws: u8, pane: *Pane) ?*TerminalPane {
     if (server.font_variant_bold_italic) |v| renderer.glyph_atlas_bold_italic = v.data;
 
     const tp = allocator.create(TerminalPane) catch {
-        if (wlr.miozu_scene_buffer_node(scene_buffer)) |node| wlr.wlr_scene_node_destroy(node);
+        if (wlr.miozu_scene_tree_node(pane_tree)) |node| wlr.wlr_scene_node_destroy(node);
         wlr.wlr_buffer_drop(pixel_buffer);
         return null;
     };
@@ -316,6 +323,7 @@ pub fn createRestored(server: *Server, ws: u8, pane: *Pane) ?*TerminalPane {
         .renderer = renderer,
         .pixel_buffer = pixel_buffer,
         .scene_buffer = scene_buffer,
+        .scene_tree = pane_tree,
         .node_id = pane.id,
     };
 
@@ -334,6 +342,7 @@ pub fn createRestored(server: *Server, ws: u8, pane: *Pane) ?*TerminalPane {
 
     // Auto-name restored pane
     if (slot) |s| {
+        server.nodes.scene_tree[s] = tp.scene_tree;
         var name_buf: [32]u8 = undefined;
         const auto_name = std.fmt.bufPrint(&name_buf, "term-{d}-{d}", .{ ws, tp.node_id }) catch "term";
         server.nodes.setName(s, auto_name);
@@ -531,7 +540,7 @@ pub fn renderIfDirty(self: *TerminalPane) bool {
     const sbl: u32 = if (grid.scrollback) |sb| @intCast(sb.lineCount()) else 0;
     // Honour DECTCEM (ESC[?25l) and focus: the focused pane draws a SOLID cursor,
     // unfocused panes a HOLLOW outline — so two visible panes don't both look
-    // active. (repaintBorderOnly re-applies cursor_focused + repaints the cursor
+    // active. (repaintFocusOnly re-applies cursor_focused + repaints the cursor
     // cell on focus flips, which the old border-only paint skipped.)
     // Hide the live cursor while scrolled back — it belongs to the bottom
     // (live) row, not the historical viewport the user is looking at.
@@ -540,13 +549,8 @@ pub fn renderIfDirty(self: *TerminalPane) bool {
     self.renderer.renderDirtyWithSelection(grid, sel_ptr, so, sbl);
     self.applyScrollOverlay();
 
-    const has_border = self.shouldDrawBorder();
-    const border_color: u32 = if (has_border) self.borderColor() else 0;
-    const border: c_int = if (has_border) blk: {
-        self.drawBorder(border_color);
-        break :blk 2; // drawBorder paints a 2-px perimeter.
-    } else 0;
-
+    // The frame is the compositor-owned scene-rect border (Chrome pass),
+    // drawn outside this framebuffer — nothing painted here, border = 0.
     wlr.miozu_scene_buffer_commit_dirty(
         self.scene_buffer,
         self.pixel_buffer,
@@ -554,47 +558,27 @@ pub fn renderIfDirty(self: *TerminalPane) bool {
         @intCast(self.renderer.height),
         dirty_y0,
         dirty_y1,
-        border,
+        0,
     );
     self.last_render_ns = now_ns;
-    self.applied_chrome = .{ .focused = self.renderer.cursor_focused, .has_border = has_border, .color = border_color };
+    self.applied_focused = self.renderer.cursor_focused;
     return true;
 }
 
-/// Repaint the border only (no grid rerender) and commit.
-/// Called on focus state flip — the previous + new focused pane's
-/// border colour changes but the cells haven't; a full `render()`
-/// here was re-SIMD-blitting thousands of cells for nothing.
-pub fn repaintBorderOnly(self: *TerminalPane) void {
-    const want: Chrome = .{
-        .focused = (self.server.focused_terminal == self),
-        .has_border = self.shouldDrawBorder(),
-        .color = 0,
-    };
-    const want_color: u32 = if (want.has_border) self.borderColor() else 0;
-    if (self.applied_chrome) |c| {
-        // Chrome already painted exactly like this — skip the repaint AND the
-        // full-buffer commit below. This is the common case for every pane
-        // except the two whose focus state flipped, and for every pane on a
-        // workspace switch.
-        if (c.focused == want.focused and c.has_border == want.has_border and c.color == want_color) return;
-        // Border removed without a geometry change (e.g. the pane became sole
-        // on its workspace): the 2-px perimeter lives in the padding margin,
-        // which only a row-0 full-range paint refills — the cursor-row repaint
-        // below would leave the stale border on screen. Do the one full paint;
-        // render() records applied_chrome itself.
-        if (c.has_border and !want.has_border) {
-            self.renderer.cursor_focused = want.focused;
-            self.render();
-            return;
-        }
+/// Repaint the cursor's focus style (solid↔hollow) and commit, without
+/// re-blitting the grid. Called on focus state flips for every pane; the
+/// border itself is no longer painted here — it is the compositor-owned
+/// scene-rect frame (Chrome pass), recoloured by Chrome.applyAll.
+pub fn repaintFocusOnly(self: *TerminalPane) void {
+    const want_focused = (self.server.focused_terminal == self);
+    if (self.applied_focused) |f| {
+        // Focus style already painted — skip the repaint AND the full-buffer
+        // commit below. Common for every pane except the two that flipped.
+        if (f == want_focused) return;
     }
-    // Focus changed: re-apply the cursor's focus style (solid↔hollow) and repaint
-    // its row, plus the border. This used to be border-only, which left an
-    // unfocused pane still showing a SOLID 'active' cursor (the deferred follow-up
-    // noted in renderIfDirty). The cursor row is one cell tall — far cheaper than
-    // a full re-blit, so the original perf intent holds.
-    self.renderer.cursor_focused = want.focused;
+    // Re-apply the cursor's focus style (solid↔hollow) and repaint its row.
+    // The cursor row is one cell tall — far cheaper than a full re-blit.
+    self.renderer.cursor_focused = want_focused;
     const grid = &self.pane.grid;
     // Repaint the SAME way renderIfDirty does — WITH the selection overlay and
     // scrollback handling. The old renderDirty(grid) here painted the bare grid,
@@ -619,7 +603,6 @@ pub fn repaintBorderOnly(self: *TerminalPane) void {
     self.renderer.renderDirtyWithSelection(grid, sel_ptr, so, sbl); // cursor row, new focus style
     self.applyScrollOverlay(); // no-op unless scrolled back; keeps history intact
 
-    if (want.has_border) self.drawBorder(want_color);
     // Full-buffer damage: a partial (cursor-row) band half-renders on the GLES
     // path (same root cause as renderIfDirty). Only the cursor row was
     // re-rendered, so CPU stays cheap; full damage just re-uploads the pane.
@@ -632,7 +615,7 @@ pub fn repaintBorderOnly(self: *TerminalPane) void {
         -1,
         0,
     );
-    self.applied_chrome = .{ .focused = want.focused, .has_border = want.has_border, .color = want_color };
+    self.applied_focused = want_focused;
 }
 
 /// Write input to the terminal's PTY.
@@ -824,10 +807,7 @@ pub fn render(self: *TerminalPane) void {
     self.renderer.renderWithSelection(&self.pane.grid, sel_ptr, so, sbl);
     self.applyScrollOverlay();
 
-    const has_border = self.shouldDrawBorder();
-    const border_color: u32 = if (has_border) self.borderColor() else 0;
-    if (has_border) self.drawBorder(border_color);
-    self.applied_chrome = .{ .focused = self.renderer.cursor_focused, .has_border = has_border, .color = border_color };
+    self.applied_focused = self.renderer.cursor_focused;
 
     // Signal wlroots that buffer content changed (full damage, NULL region)
     wlr.wlr_scene_buffer_set_buffer_with_damage(self.scene_buffer, self.pixel_buffer, null);
@@ -838,63 +818,6 @@ pub fn render(self: *TerminalPane) void {
     // screenshot of a busy pane can't defer its next legitimate vsync paint.
 }
 
-/// Smart borders: suppress the focus border when this pane is the only
-/// window on its workspace. Follows xmonad's smartBorders — a border
-/// around the sole visible window carries no information. Scratchpads
-/// (not in NodeRegistry) always keep their border so focus between a
-/// scratchpad and a lone tiled pane stays visible.
-fn shouldDrawBorder(self: *TerminalPane) bool {
-    // A fullscreen pane fills the whole output — never frame it, even though
-    // other windows still share its (now-hidden) workspace. Without this a
-    // fullscreen terminal with a second window in the workspace kept its 2px
-    // smart border — the terminal-side twin of the wayland-surface
-    // border-on-fullscreen bug (enterFullscreen zeroes scene-rect borders,
-    // but terminal borders are painted into the grid by this path).
-    if (self.server.fullscreen_node == self.node_id) return false;
-    const slot = self.server.nodes.findById(self.node_id) orelse return true;
-    const ws = self.server.nodes.workspace[slot];
-    return self.server.nodes.countInWorkspace(ws) > 1;
-}
-
-fn drawBorder(self: *TerminalPane, color: u32) void {
-    const w: usize = self.renderer.width;
-    const h: usize = self.renderer.height;
-    if (w < 5 or h < 5) return;
-    const fb = self.renderer.framebuffer;
-    if (fb.len < w * h) return; // safety: buffer must match dimensions
-
-    // Top 2 rows
-    compat.memsetU32(fb[0..@min(w * 2, fb.len)], color);
-    // Bottom 2 rows
-    if (h >= 2) {
-        const bot = (h - 2) * w;
-        if (bot + w * 2 <= fb.len) compat.memsetU32(fb[bot .. bot + w * 2], color);
-    }
-    // Left 2 cols + right 2 cols (skip top/bottom 2 rows already filled)
-    var y: usize = 2;
-    while (y < h -| 2) : (y += 1) {
-        const row = y * w;
-        fb[row] = color;
-        fb[row + 1] = color;
-        fb[row + w - 1] = color;
-        fb[row + w - 2] = color;
-    }
-}
-
-// ── Scene visibility ───────────────────────────────────────────
-
-/// Current border ARGB pulled from the compositor config, honouring
-/// the focused/unfocused distinction. Same source XdgView /
-/// XwaylandView already use, so Wayland clients and native terminal
-/// panes get identical chrome.
-pub fn borderColor(self: *const TerminalPane) u32 {
-    const is_focused = (self.server.focused_terminal == self);
-    return if (is_focused)
-        self.server.wm_config.border_color_focused
-    else
-        self.server.wm_config.border_color_unfocused;
-}
-
 pub fn setVisible(self: *TerminalPane, visible: bool) void {
     // recomputeVisibility hits every registered node on every call (switch,
     // move, fullscreen exit, output changes) — only actual transitions may do
@@ -902,7 +825,7 @@ pub fn setVisible(self: *TerminalPane, visible: bool) void {
     // re-uploaded for unrelated events.
     if (self.visible == visible) return;
     self.visible = visible;
-    if (wlr.miozu_scene_buffer_node(self.scene_buffer)) |node| {
+    if (wlr.miozu_scene_tree_node(self.scene_tree)) |node| {
         wlr.wlr_scene_node_set_enabled(node, visible);
     }
     if (visible) {
@@ -935,7 +858,7 @@ pub fn reparent(self: *TerminalPane, new_parent: *wlr.wlr_scene_tree) void {
 }
 
 pub fn setPosition(self: *TerminalPane, x: i32, y: i32) void {
-    if (wlr.miozu_scene_buffer_node(self.scene_buffer)) |node| {
+    if (wlr.miozu_scene_tree_node(self.scene_tree)) |node| {
         wlr.wlr_scene_node_set_position(node, x, y);
     }
 }
@@ -944,7 +867,7 @@ pub fn setPosition(self: *TerminalPane, x: i32, y: i32) void {
 /// raises floating panes/scratchpads; z within the flat root is pure
 /// sibling order.
 pub fn raiseToTop(self: *TerminalPane) void {
-    if (wlr.miozu_scene_buffer_node(self.scene_buffer)) |node| {
+    if (wlr.miozu_scene_tree_node(self.scene_tree)) |node| {
         wlr.wlr_scene_node_raise_to_top(node);
     }
 }
@@ -1020,7 +943,7 @@ pub fn deinit(self: *TerminalPane, allocator: std.mem.Allocator) void {
     // Pty.isAlive (PTY-EOF path) — track() sees ECHILD and drops it.
     if (self.pane.childPid()) |shell_pid| Reaper.track(shell_pid);
     self.pane.deinit(allocator);
-    if (wlr.miozu_scene_buffer_node(self.scene_buffer)) |node| {
+    if (wlr.miozu_scene_tree_node(self.scene_tree)) |node| {
         wlr.wlr_scene_node_set_enabled(node, false);
         wlr.wlr_scene_buffer_set_buffer(self.scene_buffer, null);
         if (!self.server.queueSceneDestroy(node, self.pixel_buffer)) {

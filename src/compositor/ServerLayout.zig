@@ -18,6 +18,7 @@ const LayoutEngine = teru.LayoutEngine;
 const wlr = @import("wlr.zig");
 const Server = @import("Server.zig");
 const NodeRegistry = @import("Node.zig");
+const Chrome = @import("Chrome.zig");
 
 /// Gap-inset screen rect + per-pane inset accounts.
 /// Pre-inset the screen by half-gap so edge gaps match inter-pane gaps:
@@ -97,11 +98,6 @@ pub fn arrangeWorkspace(server: *Server, ws_index: u8) void {
                         }
                     }
                 }
-                // A fullscreen surface must not keep its tile-geometry
-                // border rects — they'd paint lines across the surface
-                // (rects are children of the node's own tree, above its
-                // pixels). setBorder(_, 0, _) destroys them.
-                server.nodes.setBorder(slot, 0, 0);
                 continue;
             }
             const rx = rects[i].x + hg;
@@ -121,45 +117,15 @@ pub fn arrangeWorkspace(server: *Server, ws_index: u8) void {
                     // the border colour applies to every row's edge.
                     tp.pane.grid.markAllDirty();
                 }
-            } else if (server.nodes.kind[slot] == .wayland_surface) {
-                // Redraw the scene-rect border frame around wayland +
-                // xwayland surfaces. Size tracks the window's current
-                // geometry; colour tracks focus.
-                //
-                // Smart borders: when the workspace has exactly one
-                // tiled window, suppress the border entirely — there's
-                // no other window to distinguish it from. Counts TILED
-                // nodes only (this loop's own list): a shown scratchpad
-                // or float sharing the workspace must not frame the lone
-                // tiled window (the frame paints above other surfaces).
-                const solo = node_ids.len <= 1;
-                const bw: u16 = if (solo) 0 else server.wm_config.border_width;
-                const focused = isSlotFocused(server, slot);
-                const color = if (focused)
-                    server.wm_config.border_color_focused
-                else
-                    server.wm_config.border_color_unfocused;
-                server.nodes.setBorder(slot, bw, color);
             }
         }
     }
-}
 
-/// True if `slot` corresponds to the currently-focused window (xdg or
-/// xwayland). Used by the border-paint path to pick focused vs
-/// unfocused colour.
-fn isSlotFocused(server: *Server, slot: u16) bool {
-    if (server.focused_view) |view| {
-        if (server.nodes.xdg_view[slot]) |opaque_view| {
-            if (@intFromPtr(view) == @intFromPtr(opaque_view)) return true;
-        }
-    }
-    if (server.focused_xwayland) |xw| {
-        if (server.nodes.xwayland_surface[slot]) |slot_xw| {
-            if (@intFromPtr(xw) == @intFromPtr(slot_xw)) return true;
-        }
-    }
-    return false;
+    // Borders are derived state (Chrome.zig): the arrange pass only sets
+    // rects; one idempotent derive+diff pass owns every wayland/xwayland
+    // frame, including the fullscreen and solo suppressions that used to be
+    // duplicated here.
+    Chrome.applyAll(server);
 }
 
 /// Drag-feedback arrange: reposition + scale scene buffers WITHOUT

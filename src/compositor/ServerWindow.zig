@@ -16,6 +16,7 @@ const Bar = @import("Bar.zig");
 const WmConfig = @import("WmConfig.zig");
 const WmMcpServer = @import("WmMcpServer.zig");
 const NodeRegistry = @import("Node.zig");
+const Chrome = @import("Chrome.zig");
 const Listeners = @import("ServerListeners.zig");
 const Input = @import("ServerInput.zig");
 const Cursor = @import("ServerCursor.zig");
@@ -160,17 +161,13 @@ pub fn enterFullscreen(self: *Server, target_id: u64) void {
         self.nodes.applyRect(slot, 0, 0, out_w, out_h);
     }
 
+    // Re-derive borders: the fullscreen node now answers "no frame" to
+    // Chrome.derive (and any previously fullscreen node gets its tile frame
+    // back). No fullscreen path runs arrangeWorkspace — enterFullscreen
+    // applyRects directly — so the chrome pass runs here.
+    Chrome.applyAll(self);
+
     if (self.nodes.findById(target_id)) |slot| {
-        // A fullscreen surface must not keep its tiled border rects — they'd
-        // paint a frame around the full-output window (the reported "I go
-        // fullscreen with another window in the workspace and still see a
-        // border" bug). Borders only exist when 2+ windows share a workspace
-        // (smart borders suppress a lone window's), which is exactly when this
-        // shows. arrangeWorkspace is the ONLY other place that zeroes them and
-        // no fullscreen path runs it — enterFullscreen applyRects directly —
-        // so clear them here. No-op for terminals (setBorder only touches
-        // wayland_surface rects).
-        self.nodes.setBorder(slot, 0, 0);
         // The flat scene root has no fullscreen layer — raise the target so a
         // shown scratchpad or stale float can't keep compositing above it.
         Focus.raiseNode(self, slot);

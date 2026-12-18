@@ -35,6 +35,7 @@ const ServerDebounce = @import("ServerDebounce.zig");
 const Scratchpad = @import("ServerScratchpad.zig");
 const XdgView = @import("XdgView.zig");
 const Focus = @import("ServerFocus.zig");
+const Chrome = @import("Chrome.zig");
 const ServerClipboard = @import("ServerClipboard.zig");
 
 // ── Signal handlers ──────────────────────────────────────────
@@ -607,12 +608,12 @@ fn tryBeginFloatDrag(server: *Server, button: u32, cx: f64, cy: f64) bool {
         server.nodes.floating[slot] = true;
         server.layout_engine.workspaces[server.layout_engine.active_workspace].removeNode(nid);
         server.nodes.applyRect(slot, fx, fy, float_w, float_h);
-        // Leaving the tiling list: destroy the tile-geometry border frame,
-        // or it survives as orphaned rects that arrange never touches again.
-        server.nodes.setBorder(slot, 0, 0);
         if (server.nodes.kind[slot] == .terminal) {
             if (server.terminalPaneById(nid)) |tp| tp.resize(float_w, float_h);
         }
+        // Leaving the tiled list drops the frame automatically: Chrome.derive
+        // answers "none" for a node not in node_ids, and the arrange below
+        // runs the chrome pass.
         server.arrangeworkspace(server.layout_engine.active_workspace);
     }
 
@@ -784,14 +785,14 @@ fn focusTerminalByNode(server: *Server, nid: u64) void {
     server.focused_terminal = tp;
     server.focused_view = null;
     server.focused_xwayland = null;
-    Focus.refreshAllBorders(server);
+    Chrome.applyAll(server);
     syncWsActiveIndex(server.layout_engine.getActiveWorkspace(), nid);
     // Only the two panes whose focus flipped need a border repaint —
     // full tp.render() on N panes was ~N×300 µs of pointless SIMD.
     if (prev_focused) |prev| {
-        if (prev != tp) prev.repaintBorderOnly();
+        if (prev != tp) prev.repaintFocusOnly();
     }
-    tp.repaintBorderOnly();
+    tp.repaintFocusOnly();
     if (server.bar) |b| _ = b.render(server);
 }
 
