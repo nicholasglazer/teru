@@ -847,12 +847,12 @@ pub fn setVisible(self: *TerminalPane, visible: bool) void {
     }
 }
 
-/// Move the pane's scene buffer into a different scene tree. Used by
-/// the scratchpad park/unpark path — reparenting always damages the
-/// old and new AABBs, so unlike set_enabled(false) it reliably forces
-/// the next DRM commit to flip.
+/// Move the pane's scene tree (content buffer + compositor border rects)
+/// into a different scene tree. Used by the scratchpad park/unpark path —
+/// reparenting always damages the old and new AABBs, so unlike
+/// set_enabled(false) it reliably forces the next DRM commit to flip.
 pub fn reparent(self: *TerminalPane, new_parent: *wlr.wlr_scene_tree) void {
-    if (wlr.miozu_scene_buffer_node(self.scene_buffer)) |node| {
+    if (wlr.miozu_scene_tree_node(self.scene_tree)) |node| {
         wlr.wlr_scene_node_reparent(node, new_parent);
     }
 }
