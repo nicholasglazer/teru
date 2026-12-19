@@ -621,6 +621,16 @@ struct wl_signal *miozu_xdg_decoration_new_toplevel_decoration(
     return &mgr->events.new_toplevel_decoration;
 }
 
+/* PID of the X client owning `s`, or -1 when `s` is not an Xwayland
+ * surface (or the pid is unknown). Used to tell one Wine/Proton game's
+ * sibling X windows apart from other X apps that share the Xwayland client. */
+int miozu_xwayland_pid_of_surface(struct wlr_surface *s) {
+    if (!s) return -1;
+    struct wlr_xwayland_surface *xs = wlr_xwayland_surface_try_from_wlr_surface(s);
+    if (!xs || xs->pid <= 0) return -1;
+    return (int)xs->pid;
+}
+
 struct wlr_surface *miozu_xwayland_surface_surface(struct wlr_xwayland_surface *s) {
     return s->surface;
 }

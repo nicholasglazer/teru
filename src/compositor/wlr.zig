@@ -867,6 +867,7 @@ pub extern "c" fn miozu_xwayland_new_surface(xwl: *wlr_xwayland) callconv(.c) *w
 pub extern "c" fn miozu_xwayland_ready(xwl: *wlr_xwayland) callconv(.c) *wl_signal;
 pub extern "c" fn miozu_xwayland_display_name(xwl: *wlr_xwayland) callconv(.c) ?[*:0]const u8;
 pub extern "c" fn miozu_xwayland_surface_surface(surface: *wlr_xwayland_surface) callconv(.c) ?*wlr_surface;
+pub extern "c" fn miozu_xwayland_pid_of_surface(surface: ?*wlr_surface) callconv(.c) c_int;
 pub extern "c" fn miozu_xwayland_surface_override_redirect(surface: *wlr_xwayland_surface) callconv(.c) bool;
 pub extern "c" fn miozu_xwayland_surface_class(surface: *wlr_xwayland_surface) callconv(.c) ?[*:0]const u8;
 pub extern "c" fn miozu_xwayland_surface_title(surface: *wlr_xwayland_surface) callconv(.c) ?[*:0]const u8;

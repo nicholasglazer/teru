@@ -71,6 +71,12 @@ pub fn handleCursorMotion(listener: *wlr.wl_listener, data: ?*anyopaque) callcon
         server.notifyActivity();
         return;
     }
+    // A lock whose client lost keyboard focus is not enforced, so tell the
+    // client: an "activated" lock with a moving cursor makes Xwayland's warp
+    // emulation fight the absolute motion (camera spins).
+    if (server.active_constraint) |c| {
+        if (!server.constraintHasKeyboardFocus(c)) deactivateConstraint(server);
+    }
 
     wlr.wlr_cursor_move(server.cursor, null, dx, dy);
     server.notifyActivity();
@@ -1492,7 +1498,7 @@ pub fn handleNewPointerConstraint(listener: *wlr.wl_listener, data: ?*anyopaque)
 
     const focused = wlr.miozu_seat_pointer_focused_surface(server.seat);
     const cs = wlr.miozu_pointer_constraint_surface(constraint);
-    if (focused != null and cs != null and focused == cs) {
+    if (focused != null and cs != null and focused == cs and server.constraintHasKeyboardFocus(constraint)) {
         activateConstraint(server, constraint);
     }
 }
@@ -1528,7 +1534,8 @@ fn deactivateConstraint(server: *Server) void {
 fn updateConstraintForSurface(server: *Server, surface: *wlr.wlr_surface) void {
     const mgr = server.pointer_constraints_mgr orelse return;
     if (wlr.wlr_pointer_constraints_v1_constraint_for_surface(mgr, surface, server.seat)) |c| {
-        activateConstraint(server, c);
+        // Only activate what pointerLocked() will enforce (see Server.zig).
+        if (server.constraintHasKeyboardFocus(c)) activateConstraint(server, c) else deactivateConstraint(server);
     } else {
         deactivateConstraint(server);
     }

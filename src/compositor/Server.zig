@@ -1335,18 +1335,37 @@ pub inline fn notifyActivity(self: *Server) void {
     if (self.idle_notifier) |n| wlr.wlr_idle_notifier_v1_notify_activity(n, self.seat);
 }
 
-/// True while a LOCKED pointer constraint is active AND its surface still
-/// holds keyboard focus. ServerCursor freezes the hardware cursor (mouselook)
-/// only while this holds — gating on keyboard focus guarantees the freeze
-/// releases the instant focus leaves the locking window (Mod+J / alt-tab), so
+/// True while a LOCKED pointer constraint is active AND keyboard focus is on
+/// the locking window. ServerCursor freezes the hardware cursor (mouselook)
+/// only while this holds. Gating on keyboard focus releases the freeze the
+/// instant focus leaves the locking app (Mod+J / alt-tab / terminal pane), so
 /// a misbehaving client can never soft-lock the pointer.
 pub fn pointerLocked(self: *Server) bool {
     const c = self.active_constraint orelse return false;
     if (wlr.miozu_pointer_constraint_type(c) != 0) return false; // 0 = LOCKED
+    return self.constraintHasKeyboardFocus(c);
+}
+
+/// True when keyboard focus rests on `c`'s surface or, for Xwayland, on
+/// another X window of the SAME process. A Wine/Proton game routinely holds X
+/// focus on a sibling of the window Xwayland locks; a surface-identity check
+/// left the lock "activated" while the cursor kept moving and absolute motion
+/// kept flowing, so the game camera stalled or spun. Matching by process (not
+/// by wl_client) keeps other X apps — Steam, Discord — from inheriting a lock,
+/// since every X window shares the one Xwayland client.
+///
+/// A compositor-internal terminal pane never clears the seat's keyboard
+/// focus, so its focus is checked explicitly.
+pub fn constraintHasKeyboardFocus(self: *Server, c: *wlr.wlr_pointer_constraint_v1) bool {
+    if (self.focused_terminal != null) return false;
     const cs = wlr.miozu_pointer_constraint_surface(c) orelse return false;
     const kf = wlr.miozu_seat_keyboard_focused_surface(self.seat) orelse return false;
-    return kf == cs;
+    if (kf == cs) return true;
+    if (wlr.miozu_surfaces_same_client(kf, cs) == 0) return false;
+    const kpid = wlr.miozu_xwayland_pid_of_surface(kf);
+    return kpid > 0 and kpid == wlr.miozu_xwayland_pid_of_surface(cs);
 }
+
 pub fn setupKeyboard(self: *Server, device: *wlr.wlr_input_device) void {
     Input.setupKeyboard(self, device);
 }
