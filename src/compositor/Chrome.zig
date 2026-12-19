@@ -156,6 +156,9 @@ pub fn applyAll(server: *Server) void {
     while (i < NodeRegistry.max_nodes) : (i += 1) {
         applySlot(server, i);
     }
+    // Every focus change funnels through here, so this is where the
+    // keyboard layout follows focus ([layouts] rules).
+    @import("ServerInput.zig").syncLayoutRule(server);
 }
 
 // ── Tests ──────────────────────────────────────────────────────

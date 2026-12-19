@@ -684,6 +684,7 @@ pub extern "xkbcommon" fn xkb_context_new(flags: c_int) callconv(.c) ?*xkb_conte
 pub extern "xkbcommon" fn xkb_context_unref(context: *xkb_context) callconv(.c) void;
 pub extern "xkbcommon" fn xkb_keymap_new_from_names(context: *xkb_context, names: ?*const XkbRuleNames, flags: c_int) callconv(.c) ?*xkb_keymap;
 pub extern "xkbcommon" fn xkb_keymap_unref(keymap: *xkb_keymap) callconv(.c) void;
+pub extern "xkbcommon" fn xkb_keymap_ref(keymap: *xkb_keymap) callconv(.c) *xkb_keymap;
 pub extern "xkbcommon" fn xkb_state_key_get_one_sym(state: *xkb_state, key: u32) callconv(.c) u32;
 pub extern "xkbcommon" fn xkb_state_mod_name_is_active(state: *xkb_state, name: [*:0]const u8, kind: c_int) callconv(.c) c_int;
 pub extern "xkbcommon" fn xkb_state_key_get_utf8(state: *xkb_state, key: u32, buffer: [*]u8, size: usize) callconv(.c) c_int;

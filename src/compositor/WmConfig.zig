@@ -149,6 +149,33 @@ pub const ActionChord = struct {
 };
 
 pub const max_name_rules = 32;
+pub const max_layout_rules = 16;
+
+/// `[layouts]` entry: while a window whose X11 class / Wayland app_id
+/// matches `pattern` has keyboard focus, every keyboard uses `layout`
+/// (and `variant`); focus elsewhere restores the base keymap. A trailing
+/// `*` in the pattern is a prefix match (`steam_app_* = us` covers every
+/// Proton game).
+pub const LayoutRule = struct {
+    pattern: [64]u8 = undefined,
+    pattern_len: u8 = 0,
+    layout: [kb_field_max:0]u8 = undefined,
+    variant: [kb_field_max:0]u8 = undefined,
+    variant_len: u8 = 0,
+
+    pub fn matches(self: *const LayoutRule, class: []const u8) bool {
+        const pat = self.pattern[0..self.pattern_len];
+        if (pat.len > 0 and pat[pat.len - 1] == '*')
+            return std.mem.startsWith(u8, class, pat[0 .. pat.len - 1]);
+        return std.mem.eql(u8, pat, class);
+    }
+    pub fn getLayout(self: *const LayoutRule) [*:0]const u8 {
+        return &self.layout;
+    }
+    pub fn getVariant(self: *const LayoutRule) ?[*:0]const u8 {
+        return if (self.variant_len == 0) null else &self.variant;
+    }
+};
 
 /// Compile-time default that Server.init references before WmConfig is
 /// loaded. Keep in lockstep with the cursor_size field default below.
@@ -468,6 +495,11 @@ rule_count: u8 = 0,
 name_rules: [max_name_rules]NameRule = undefined,
 name_rule_count: u8 = 0,
 
+// ── Layout rules (class/app_id → keyboard layout while focused) ──
+
+layout_rules: [max_layout_rules]LayoutRule = undefined,
+layout_rule_count: u8 = 0,
+
 // ── Autostart (commands to run when the compositor comes up) ───
 
 /// Commands spawned once, after the first output is ready. Skipped on
@@ -716,6 +748,7 @@ fn parse(self: *WmConfig, content: []const u8) void {
             .bar_thresholds => self.applyThreshold(key, value),
             .rules => self.applyRule(key, value),
             .names => self.applyNameRule(key, value),
+            .layouts => self.applyLayoutRule(key, value),
             .autostart => self.applyAutostart(key, value),
             .keybind => self.applyKeybind(key, value),
             .keyboard => self.applyKeyboard(key, value),
@@ -733,6 +766,7 @@ const Section = enum {
     bar_thresholds,
     rules,
     names,
+    layouts,
     autostart,
     keybind,
     keyboard,
@@ -743,6 +777,7 @@ const Section = enum {
 
 fn parseSection(name: []const u8) Section {
     if (std.mem.eql(u8, name, "names")) return .names;
+    if (std.mem.eql(u8, name, "layouts")) return .layouts;
     if (std.mem.eql(u8, name, "bar.top")) return .bar_top;
     if (std.mem.eql(u8, name, "bar.bottom")) return .bar_bottom;
     if (std.mem.eql(u8, name, "bar.thresholds")) return .bar_thresholds;
@@ -945,6 +980,41 @@ fn applyNameRule(self: *WmConfig, key: []const u8, value: []const u8) void {
 
     self.name_rules[self.name_rule_count] = rule;
     self.name_rule_count += 1;
+}
+
+/// `pattern = layout` or `pattern = layout(variant)`, e.g.
+/// `steam_app_* = us` or `Minecraft* = us(intl)`.
+fn applyLayoutRule(self: *WmConfig, key: []const u8, value: []const u8) void {
+    if (self.layout_rule_count >= max_layout_rules) return;
+    if (key.len > 64) return;
+    var layout = value;
+    var variant: []const u8 = "";
+    if (std.mem.findScalar(u8, value, '(')) |open| {
+        const close = std.mem.findScalarPos(u8, value, open, ')') orelse return;
+        layout = std.mem.trim(u8, value[0..open], &std.ascii.whitespace);
+        variant = std.mem.trim(u8, value[open + 1 .. close], &std.ascii.whitespace);
+    }
+    if (layout.len == 0 or layout.len >= kb_field_max or variant.len >= kb_field_max) return;
+
+    var rule = LayoutRule{};
+    @memcpy(rule.pattern[0..key.len], key);
+    rule.pattern_len = @intCast(key.len);
+    @memcpy(rule.layout[0..layout.len], layout);
+    rule.layout[layout.len] = 0;
+    @memcpy(rule.variant[0..variant.len], variant);
+    rule.variant[variant.len] = 0;
+    rule.variant_len = @intCast(variant.len);
+
+    self.layout_rules[self.layout_rule_count] = rule;
+    self.layout_rule_count += 1;
+}
+
+/// First `[layouts]` rule matching `class_or_app_id`, or null.
+pub fn matchLayoutRule(self: *const WmConfig, class_or_app_id: []const u8) ?u8 {
+    for (self.layout_rules[0..self.layout_rule_count], 0..) |*rule, i| {
+        if (rule.matches(class_or_app_id)) return @intCast(i);
+    }
+    return null;
 }
 
 fn applyAutostart(self: *WmConfig, key: []const u8, value: []const u8) void {
@@ -1208,6 +1278,18 @@ pub fn matchName(self: *const WmConfig, class_or_app_id: []const u8) ?[]const u8
         }
     }
     return null;
+}
+
+test "[layouts] parses prefix globs and variants" {
+    var cfg = WmConfig{};
+    cfg.parse("[layouts]\nsteam_app_* = us\nfoo = us(intl)\n");
+    try std.testing.expectEqual(@as(u8, 2), cfg.layout_rule_count);
+    try std.testing.expectEqual(@as(?u8, 0), cfg.matchLayoutRule("steam_app_582660"));
+    try std.testing.expectEqual(@as(?u8, 1), cfg.matchLayoutRule("foo"));
+    try std.testing.expectEqual(@as(?u8, null), cfg.matchLayoutRule("foobar"));
+    try std.testing.expectEqualStrings("us", std.mem.sliceTo(cfg.layout_rules[1].getLayout(), 0));
+    try std.testing.expectEqualStrings("intl", std.mem.sliceTo(cfg.layout_rules[1].getVariant().?, 0));
+    try std.testing.expect(cfg.layout_rules[0].getVariant() == null);
 }
 
 test "keyboard section parses sway-compatible xkb_ fields" {

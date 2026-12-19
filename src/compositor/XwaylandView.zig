@@ -340,6 +340,8 @@ fn unmapView(view: *XwaylandView) void {
     // surface on the next Win+Shift+C press.
     if (server.focused_xwayland == view.surface) {
         server.focused_xwayland = null;
+        // A floating game closing never re-arranges: restore the layout here.
+        @import("ServerInput.zig").syncLayoutRule(server);
     }
     // A parked surface (deferred deactivation, see ServerScratchpad) must be
     // dropped here too — flushing it after the surface dies is a use-after-free.
@@ -380,6 +382,8 @@ fn handleDestroy(listener: *wlr.wl_listener, _: ?*anyopaque) callconv(.c) void {
     server.clearFocusRefs(view.node_id);
     if (server.focused_xwayland == view.surface) {
         server.focused_xwayland = null;
+        // A floating game closing never re-arranges: restore the layout here.
+        @import("ServerInput.zig").syncLayoutRule(server);
     }
     // A parked surface (deferred deactivation, see ServerScratchpad) must be
     // dropped here too — flushing it after the surface dies is a use-after-free.

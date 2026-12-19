@@ -422,6 +422,13 @@ pub fn reloadWmConfig(self: *Server) void {
             (if (self.keyboards.items.len > 0) self.keyboards.items[0].wlr_keyboard else null);
         if (refresh_kb) |rkb| self.refreshActiveKeymap(rkb);
     }
+    // The bulk reapply above put the base keymap on every keyboard and the
+    // [layouts] table may have changed: forget the applied rule, re-evaluate.
+    if (self.layout_rule_keymap) |old| wlr.xkb_keymap_unref(old);
+    self.layout_rule_keymap = null;
+    self.layout_rule_active = null;
+    @import("ServerInput.zig").layout_rule_failed = null;
+    @import("ServerInput.zig").syncLayoutRule(self);
 
     std.log.scoped(.config).info("config reloaded (gap={d}, border={d}, bg=0x{x:0>8})", .{ self.wm_config.gap, self.wm_config.border_width, self.wm_config.bg_color });
 }

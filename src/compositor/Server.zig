@@ -238,6 +238,12 @@ workspace_trees: [10]?*wlr.wlr_scene_tree = @splat(null),
 // Stored as a static buffer because the xkb string can outlive
 // the keymap it came from between reads.
 active_keymap_name_buf: [64]u8 = @splat(0),
+/// `[layouts]` rule currently applied to every keyboard (index into
+/// wm_config.layout_rules), or null when the base keymap is in force.
+layout_rule_active: ?u8 = null,
+/// The keymap built for `layout_rule_active`; handed to keyboards that
+/// connect while the rule is in force (dock replug mid-game).
+layout_rule_keymap: ?*wlr.xkb_keymap = null,
 active_keymap_name: []const u8 = "",
 
 // Every keyboard device seen via setupKeyboard. Append-only while the

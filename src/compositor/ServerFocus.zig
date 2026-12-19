@@ -147,6 +147,7 @@ pub fn clearFocusRefs(server: *Server, node_id: u64) void {
     if (server.focused_view) |view| {
         if (view.node_id == node_id) server.focused_view = null;
     }
+    @import("ServerInput.zig").syncLayoutRule(server);
     if (server.grab_node_id) |id| if (id == node_id) {
         server.grab_node_id = null;
         server.cursor_mode = .normal;

@@ -377,6 +377,88 @@ fn extractLayoutCode(keymap: *wlr.xkb_keymap, target_idx: u32) []const u8 {
     return "";
 }
 
+/// Build the base keymap: [keyboard] config, else XKB_DEFAULT_* env, else
+/// libxkbcommon's default. Caller owns the returned ref.
+fn buildBaseKeymap(server: *Server) ?*wlr.xkb_keymap {
+    if (server.wm_config.hasXkbOverrides()) {
+        const names = wlr.XkbRuleNames{
+            .rules = server.wm_config.getXkbRules(),
+            .model = server.wm_config.getXkbModel(),
+            .layout = server.wm_config.getXkbLayout(),
+            .variant = server.wm_config.getXkbVariant(),
+            .options = server.wm_config.getXkbOptions(),
+        };
+        if (wlr.xkb_keymap_new_from_names(server.xkb_ctx, &names, 0)) |km| return km;
+    }
+    return wlr.xkb_keymap_new_from_names(server.xkb_ctx, null, 0);
+}
+
+/// X11 class / Wayland app_id of the window holding keyboard focus.
+fn focusedClass(server: *Server) ?[]const u8 {
+    if (server.focused_terminal != null) return null;
+    if (server.focused_xwayland) |xw| {
+        const c = wlr.miozu_xwayland_surface_class(xw) orelse return null;
+        return std.mem.sliceTo(c, 0);
+    }
+    if (server.focused_view) |v| {
+        const a = wlr.miozu_xdg_toplevel_app_id(v.toplevel) orelse return null;
+        return std.mem.sliceTo(a, 0);
+    }
+    return null;
+}
+
+/// Apply the `[layouts]` rule matching the focused window to EVERY
+/// keyboard, or restore the base keymap when none matches. Per-device
+/// keymaps are why `setxkbmap` inside Xwayland kept reverting: the next
+/// key from a different keyboard re-sent that device's (base) keymap.
+/// Setting the same keymap on all devices makes the layout follow focus,
+/// not the keyboard. Cheap when nothing changed (one string match).
+pub fn syncLayoutRule(server: *Server) void {
+    if (server.keyboards.items.len == 0 and server.layout_rule_active == null) return;
+    const want: ?u8 = if (focusedClass(server)) |c| server.wm_config.matchLayoutRule(c) else null;
+    if (want == server.layout_rule_active) return;
+    // A rule whose layout failed to compile stays failed until reload.
+    if (want != null and want == layout_rule_failed) return;
+
+    const km: *wlr.xkb_keymap = blk: {
+        if (want) |idx| {
+            const r = &server.wm_config.layout_rules[idx];
+            // Only layout/variant are pinned; rules/model/options stay as
+            // configured (or env), so caps:escape etc. survive the switch.
+            const names = wlr.XkbRuleNames{
+                .rules = server.wm_config.getXkbRules(),
+                .model = server.wm_config.getXkbModel(),
+                .layout = r.getLayout(),
+                .variant = r.getVariant(),
+                .options = server.wm_config.getXkbOptions(),
+            };
+            if (wlr.xkb_keymap_new_from_names(server.xkb_ctx, &names, 0)) |k| break :blk k;
+            std.log.scoped(.input).warn("[layouts] rule {d} has an invalid layout, ignoring", .{idx});
+            layout_rule_failed = idx;
+            return;
+        }
+        break :blk buildBaseKeymap(server) orelse return;
+    };
+    defer wlr.xkb_keymap_unref(km);
+
+    for (server.keyboards.items) |kb| _ = wlr.wlr_keyboard_set_keymap(kb.wlr_keyboard, km);
+
+    if (server.layout_rule_keymap) |old| wlr.xkb_keymap_unref(old);
+    server.layout_rule_keymap = if (want != null) wlr.xkb_keymap_ref(km) else null;
+    server.layout_rule_active = want;
+
+    const rkb = wlr.miozu_seat_get_keyboard(server.seat) orelse
+        (if (server.keyboards.items.len > 0) server.keyboards.items[0].wlr_keyboard else null);
+    // The freed keymap's address can be reused by the next one, which would
+    // fool refreshActiveKeymap's pointer cache into skipping the bar update.
+    cached_keymap_ptr = null;
+    if (rkb) |k| refreshActiveKeymap(server, k);
+}
+
+/// Index of a `[layouts]` rule whose keymap failed to compile; reset on
+/// config reload so a fixed rule is retried.
+pub var layout_rule_failed: ?u8 = null;
+
 pub fn setupKeyboard(server: *Server, device: *wlr.wlr_input_device) void {
     const keyboard = wlr.miozu_input_device_keyboard(device) orelse return;
 
@@ -404,7 +486,9 @@ pub fn setupKeyboard(server: *Server, device: *wlr.wlr_input_device) void {
     };
     defer wlr.xkb_keymap_unref(keymap);
 
-    _ = wlr.wlr_keyboard_set_keymap(keyboard, keymap);
+    // A [layouts] rule in force (game focused) wins over the base keymap,
+    // so a keyboard that (re)connects mid-game types the same layout.
+    _ = wlr.wlr_keyboard_set_keymap(keyboard, server.layout_rule_keymap orelse keymap);
     wlr.wlr_keyboard_set_repeat_info(keyboard, 25, 600);
 
     const kb = server.zig_allocator.create(Keyboard) catch return;
