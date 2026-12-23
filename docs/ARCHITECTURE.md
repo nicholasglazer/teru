@@ -54,6 +54,7 @@ integrations on top.
 | `render/FontAtlas.zig` | stb_truetype rasterization | 607 glyph slots cached at startup. No fontconfig. |
 | `render/BarRenderer.zig` | Bar compositor shared by teru and teruwm | Widget dispatch, color thresholds, class → palette resolution. |
 | `render/BarWidget.zig` · `PushWidget.zig` | Widget parsing and push-widget storage | Fixed-size arrays; no heap. |
+| `render/Keycaps.zig` | Keycap painter for teruwm's keystroke overlay | Pure pixels; one bitmap allocation, glyphs rasterized on first use. |
 | `tiling/` | Layout engine | 8 pure functions (rect-in → rects-out). Workspace state + layout cycling. |
 | `agent/McpServer.zig` · `McpDispatch.zig` | 22-tool MCP server for teru | Line-delimited JSON-RPC over Unix socket (since v0.4.14). Dispatch table + schemas assembled at compile time. |
 | `agent/McpBridge.zig` | `--mcp-server` stdio proxy | Line-JSON proxy between stdin/stdout and the Unix socket. |

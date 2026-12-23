@@ -16,6 +16,7 @@ pub const BarWidget = @import("BarWidget.zig");
 pub const BarRenderer = @import("BarRenderer.zig");
 pub const PushWidget = @import("PushWidget.zig");
 pub const Ui = @import("Ui.zig");
+pub const Keycaps = @import("Keycaps.zig");
 
 test {
     _ = @import("software.zig");
@@ -27,4 +28,5 @@ test {
     _ = BarWidget;
     _ = BarRenderer;
     _ = PushWidget;
+    _ = Keycaps;
 }

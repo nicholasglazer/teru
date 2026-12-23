@@ -501,7 +501,7 @@ Action names match the identifiers in `Keybinds.Action` (e.g. `pane_close`,
 > **Keystroke OSD** (*unreleased*): `keys_osd:toggle` flips a corner overlay
 > that shows pressed key combos to a screencast/streaming audience —
 > privacy-filtered (Ctrl/Alt/Super chords only by default, plain typing never
-> shown), repeat-collapsed (`Ctrl+V ×3`), fading after `keys_osd_linger_ms`.
+> shown), repeat-collapsed (`Ctrl` `V` ×3), gone after `keys_osd_linger_ms`.
 > No default chord; bind one as above or drive it over MCP
 > (`teruwm_keys_osd`). Config knobs in
 > [CONFIGURATION.md](CONFIGURATION.md#global-keys).

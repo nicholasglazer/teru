@@ -1169,6 +1169,7 @@ pub fn deinit(self: *Server) void {
     // closes any leftover pipe fd. Removing sources HERE would be a UAF on the
     // freed loop, same reason the timers/clipboard are released pre-destroy.
     if (self.bar) |b| b.deinitExecs();
+    KeysOsd.dropPainter(self);
     // NOTE: the clipboard paste watcher is NOT drained here — deinit runs
     // after wl_display_destroy (main.zig defer order), so removing event
     // sources at this point would be a UAF on the freed event loop. Its

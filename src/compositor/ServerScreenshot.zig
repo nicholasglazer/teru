@@ -214,8 +214,8 @@ fn compositeOutput(server: *Server, pixels: []u32, out_w: u32, out_h: u32) void 
     // (blitRect would stamp the transparent margin as opaque black).
     if (server.keys_osd.isShown()) {
         const osd = &server.keys_osd;
-        if (osd.renderer) |*r| {
-            blitRectAlpha(pixels, out_w, out_h, r.framebuffer, osd.width, osd.height, osd.pos_x, osd.pos_y);
+        if (osd.pixels()) |src| {
+            blitRectAlpha(pixels, out_w, out_h, src, osd.size.w, osd.size.h, osd.pos_x, osd.pos_y);
         }
     }
 }
@@ -298,8 +298,8 @@ pub fn takeAreaScreenshot(server: *Server, rx: i32, ry: i32, rw: u32, rh: u32) b
 /// Server state. Lives here rather than in render/software.zig only
 /// because it's the sole caller; move if a second consumer appears.
 /// blitRect with per-pixel alpha blend — for overlay buffers that are
-/// transparent outside their drawn content (keys OSD). Fully-opaque pixels
-/// copy, fully-transparent skip, partials blend over the destination.
+/// transparent outside their drawn content (keys OSD). `src` is premultiplied,
+/// as the scene expects it.
 fn blitRectAlpha(dst: []u32, dst_w: u32, dst_h: u32, src: []const u32, src_w: u32, src_h: u32, off_x: i32, off_y: i32) void {
     if (off_x < 0 or off_y < 0) return;
     const ox: u32 = @intCast(off_x);
@@ -322,9 +322,9 @@ fn blitRectAlpha(dst: []u32, dst_w: u32, dst_h: u32, src: []const u32, src_w: u3
             }
             const d = dst[dst_start + x];
             const inv: u32 = 255 - a;
-            const r = (((s >> 16) & 0xff) * a + ((d >> 16) & 0xff) * inv) / 255;
-            const g = (((s >> 8) & 0xff) * a + ((d >> 8) & 0xff) * inv) / 255;
-            const b = ((s & 0xff) * a + (d & 0xff) * inv) / 255;
+            const r: u32 = @min(255, ((s >> 16) & 0xff) + ((d >> 16) & 0xff) * inv / 255);
+            const g: u32 = @min(255, ((s >> 8) & 0xff) + ((d >> 8) & 0xff) * inv / 255);
+            const b: u32 = @min(255, (s & 0xff) + (d & 0xff) * inv / 255);
             dst[dst_start + x] = 0xff000000 | (r << 16) | (g << 8) | b;
         }
     }

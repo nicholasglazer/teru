@@ -13,6 +13,7 @@
 
 const Server = @import("Server.zig");
 const teru = @import("teru");
+const KeysOsd = @import("KeysOsd.zig");
 const FontAtlas = teru.render.FontAtlas;
 
 /// Apply one font-size zoom step to the whole compositor. Re-rasterizes the
@@ -29,6 +30,8 @@ pub fn applyFontZoom(server: *Server, target: FontAtlas.ZoomTarget) bool {
     // font_data, so deinit-ing the old atlas afterwards can't dangle the new
     // one. The heap cell holding the FontAtlas struct is reused.
     const new_atlas = fa.rasterizeAtSize(new_size) catch return false;
+    // The keystroke overlay reads the old atlas' font bytes.
+    KeysOsd.dropPainter(server);
     fa.deinit();
     fa.* = new_atlas;
     server.font_size = new_size;

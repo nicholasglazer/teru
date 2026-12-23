@@ -36,7 +36,7 @@ const WmConfig = @This();
 pub const max_rules = 32;
 
 /// Keystroke-OSD anchor corner (`keys_osd_pos`).
-pub const KeysOsdPos = enum { bottom_right, bottom_left, top_right, top_left };
+pub const KeysOsdPos = enum { bottom_right, bottom_center, bottom_left, top_right, top_center, top_left };
 
 /// Fixed buffers for bar format strings so we don't need an allocator.
 const max_bar_str = 256;
@@ -308,13 +308,16 @@ keys_osd_linger_ms: u32 = 2500,
 /// stream. Set false to display every key press.
 keys_osd_combos_only: bool = true,
 
-/// Integer glyph scale for OSD text, clamped 1..4. 2 doubles the shared
-/// font atlas' glyph size (nearest-neighbor), reading clearly on stream
-/// without re-rasterizing a second atlas.
+/// Size of the OSD relative to the terminal font, clamped 1..4. Text is
+/// rasterized at the size it is shown at, so every step is sharp.
 keys_osd_scale: u8 = 2,
 
-/// Which corner the OSD anchors to, inset past the bars.
+/// Which corner or edge the OSD anchors to, inset past the bars.
 keys_osd_pos: KeysOsdPos = .bottom_right,
+
+/// Gap between the OSD and the screen edges, in pixels. Raise it to lift the
+/// OSD clear of a game's own hints.
+keys_osd_margin: u16 = 24,
 
 /// Lines of scrollback moved per notch of a discrete mouse wheel over a
 /// focused terminal pane. Touchpad / high-resolution continuous scroll ignores
@@ -889,6 +892,8 @@ fn applyGlobal(self: *WmConfig, key: []const u8, value: []const u8) void {
     } else if (std.mem.eql(u8, key, "keys_osd_scale")) {
         const v = std.fmt.parseInt(u8, value, 10) catch return;
         self.keys_osd_scale = @max(1, @min(4, v));
+    } else if (std.mem.eql(u8, key, "keys_osd_margin")) {
+        self.keys_osd_margin = std.fmt.parseInt(u16, value, 10) catch return;
     } else if (std.mem.eql(u8, key, "keys_osd_pos")) {
         self.keys_osd_pos = std.meta.stringToEnum(KeysOsdPos, value) orelse return;
     }
@@ -1368,7 +1373,8 @@ test "keys_osd knobs default and parse" {
 
     // Out-of-range scale clamps; bogus pos keeps the previous value.
     var clamp = WmConfig{};
-    clamp.parse("keys_osd_scale = 9\nkeys_osd_pos = nowhere\n");
+    clamp.parse("keys_osd_scale = 9\nkeys_osd_pos = nowhere\nkeys_osd_margin = 160\n");
+    try std.testing.expectEqual(@as(u16, 160), clamp.keys_osd_margin);
     try std.testing.expectEqual(@as(u8, 4), clamp.keys_osd_scale);
     try std.testing.expectEqual(KeysOsdPos.bottom_right, clamp.keys_osd_pos);
 }
