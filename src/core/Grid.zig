@@ -2134,7 +2134,7 @@ test "resize while on alt clamps the parked main-screen margins" {
     try grid.resize(allocator, 3, 40);
 
     // Leaving alt must not restore margins that no longer fit the grid.
-    grid.switchToMainScreen(allocator);
+    grid.switchToMainScreen();
     try std.testing.expect(grid.right_margin <= grid.cols);
     try std.testing.expect(grid.left_margin < grid.cols);
     try std.testing.expect(!grid.margins_enabled);
