@@ -25,9 +25,11 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
-RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+# Private runtime dir: the live compositor's sockets are never in reach.
+RUNTIME_DIR = tempfile.mkdtemp(prefix="twmaudit-", dir="/tmp")
 
 
 class Mcp:
@@ -85,15 +87,10 @@ def ok(r):
 def launch(teruwm_bin):
     env = dict(os.environ)
     env.update(WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1",
-               WLR_RENDERER="pixman", TERU_LOG="info")
+               WLR_RENDERER="pixman", TERU_LOG="info", XDG_RUNTIME_DIR=RUNTIME_DIR)
     # don't nest in a parent compositor's socket
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("DISPLAY", None)
-    for stale in glob.glob(os.path.join(RUNTIME_DIR, "teruwm-mcp-*.sock")):
-        try:
-            os.unlink(stale)
-        except OSError:
-            pass
     log = open("/tmp/teruwm-mcp-audit.log", "w")
     proc = subprocess.Popen([teruwm_bin], env=env, stdout=log, stderr=log,
                             start_new_session=True)

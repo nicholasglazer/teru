@@ -21,10 +21,12 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
-TERUWM = "/home/ng/code/foss/teru/zig-out/bin/teruwm"
-SOCK_DIR = f"/run/user/{os.getuid()}"
+TERUWM = os.environ.get("TERUWM", "zig-out/bin/teruwm")
+# Private runtime dir and headless backend: a live teruwm is never touched.
+SOCK_DIR = tempfile.mkdtemp(prefix="twmfloat-", dir="/tmp")
 STDERR_LOG = "/tmp/teruwm-mouse-float-stderr.log"
 SHOT_DIR = "/tmp/teruwm-mouse-float-shots"
 os.makedirs(SHOT_DIR, exist_ok=True)
@@ -114,14 +116,11 @@ def wait_socket(pattern, timeout=10):
 def run():
     r = Result()
 
-    # Clean state
-    subprocess.run(["pkill", "-x", "teruwm"], capture_output=True)
-    time.sleep(0.4)
-    for f in glob.glob(f"{SOCK_DIR}/teruwm-mcp-*.sock"):
-        try: os.unlink(f)
-        except: pass
-
-    wm = subprocess.Popen([TERUWM], stdout=subprocess.DEVNULL,
+    env = dict(os.environ, WLR_BACKENDS="headless", WLR_RENDERER="pixman",
+               WLR_LIBINPUT_NO_DEVICES="1", XDG_RUNTIME_DIR=SOCK_DIR)
+    env.pop("WAYLAND_DISPLAY", None)
+    env.pop("DISPLAY", None)
+    wm = subprocess.Popen([TERUWM], env=env, stdout=subprocess.DEVNULL,
                           stderr=open(STDERR_LOG, "w"))
     sock = wait_socket(f"{SOCK_DIR}/teruwm-mcp-*.sock", timeout=15)
     r.check("00 compositor starts", sock is not None, sock or "")

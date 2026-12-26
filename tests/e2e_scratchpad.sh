@@ -5,9 +5,10 @@
 
 set -euo pipefail
 
-TERUWM="/home/ng/code/foss/teru/zig-out/bin/teruwm"
-CTL="/home/ng/code/foss/teru/zig-out/bin/teruwmctl"
-SOCK_DIR="/run/user/$(id -u)"
+TERUWM="${TERUWM:-$PWD/zig-out/bin/teruwm}"
+CTL="${TERUWMCTL:-$PWD/zig-out/bin/teruwmctl}"
+# Private runtime dir: the live compositor's sockets are never in reach.
+SOCK_DIR="$(mktemp -d /tmp/twmsp.XXXXXX)"
 
 pass=0; fail=0
 ok()  { printf '\033[32mOK\033[0m   %s\n' "$1"; pass=$((pass+1)); }
@@ -30,11 +31,10 @@ ctl_retry() {
 cleanup() {
     set +e
     [[ -n "${WM_PID:-}" ]] && kill "$WM_PID" 2>/dev/null || true
-    rm -f "$SOCK_DIR"/teruwm-mcp-*.sock 2>/dev/null
+    rm -rf "$SOCK_DIR"
 }
 trap cleanup EXIT
 
-rm -f "$SOCK_DIR"/teruwm-mcp-*.sock
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 XDG_RUNTIME_DIR="$SOCK_DIR" \
     "$TERUWM" > /dev/null 2> /tmp/teruwm-strict.stderr &
 WM_PID=$!

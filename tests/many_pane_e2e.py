@@ -13,7 +13,7 @@ Exit: 0 = all panes draining; non-zero otherwise.
 """
 import os, pty, time, sys
 
-REPO="/home/ng/code/workbench/foss/teru"; TERU=REPO+"/zig-out/bin/teru"
+REPO=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); TERU=REPO+"/zig-out/bin/teru"
 NAME="manypane"; N=40; PER_WS=16
 SOCK=f"/run/user/{os.getuid()}/teru-session-{NAME}.sock"
 OUT=lambda i: f"/tmp/teru_mp_{i}.out"

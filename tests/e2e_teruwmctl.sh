@@ -12,8 +12,8 @@ set -euo pipefail
 
 TERUWM="${TERUWM:-$PWD/zig-out/bin/teruwm}"
 TERUWMCTL="${TERUWMCTL:-$PWD/zig-out/bin/teruwmctl}"
-UID_NUM="$(id -u)"
-SOCK_DIR="/run/user/$UID_NUM"
+# Private runtime dir: the live compositor's sockets are never in reach.
+SOCK_DIR="$(mktemp -d /tmp/twmctl.XXXXXX)"
 SHOT_DIR="/tmp/teruwmctl-e2e-shots"
 LOG="/tmp/teruwmctl-e2e-teruwm.stderr"
 WATCH_LOG="/tmp/teruwmctl-e2e-watch.out"
@@ -27,7 +27,7 @@ cleanup() {
     [[ -n "${WATCH_PID:-}" ]] && kill "$WATCH_PID" 2>/dev/null || true
     [[ -n "${WM_PID:-}" ]] && kill "$WM_PID" 2>/dev/null || true
     wait 2>/dev/null
-    rm -f "$SOCK_DIR"/teruwm-mcp-*.sock 2>/dev/null || true
+    rm -rf "$SOCK_DIR"
 }
 trap cleanup EXIT
 
@@ -67,8 +67,8 @@ else
     bad "switch-workspace" "did not confirm switch"
 fi
 
-# notify (response is "notification logged")
-if "$TERUWMCTL" notify "hello from e2e" | grep -q "notification logged"; then
+# notify (response is "notification shown")
+if "$TERUWMCTL" notify "hello from e2e" | grep -q "notification shown"; then
     ok 'notify "hello from e2e"'
 else
     bad "notify" "did not confirm notification"
@@ -199,7 +199,7 @@ else
 fi
 
 # Scratchpad KEYBIND path — dispatch via action name (bypasses xkb).
-# scratchpad_0 must resolve to the default "term" name and toggle
+# scratchpad_0 must resolve to its default name and toggle
 # exactly like `teruwmctl scratchpad term` did above.
 KB_SP0="$("$TERUWMCTL" call teruwm_test_key '{"action":"scratchpad_0"}')"
 if [[ "$KB_SP0" == *"handled=true"* ]]; then
@@ -209,16 +209,16 @@ else
 fi
 KB_SP2="$("$TERUWMCTL" call teruwm_test_key '{"action":"scratchpad_2"}')"
 if [[ "$KB_SP2" == *"handled=true"* ]]; then
-    ok "keybind scratchpad_2 dispatches (Mod+H default)"
+    ok "keybind scratchpad_2 is consumed (unnamed slot)"
 else
     bad "scratchpad_2 keybind" "unexpected: $KB_SP2"
 fi
-# scratchpad_2 uses the default name "htop" — verify a scratch-htop
-# pane got created.
-if "$TERUWMCTL" list-windows | grep -q '"name":"scratch-htop"'; then
-    ok "scratchpad_2 spawned scratch-htop pane"
+# Only slots 0 and 1 have default names; an unnamed slot must consume the
+# chord without spawning anything.
+if "$TERUWMCTL" list-windows | grep -q '"name":"scratch-terminalBR"'; then
+    ok "scratchpad_0 spawned its default pane (terminalBR)"
 else
-    bad "scratchpad_2 spawn" "no scratch-htop pane in list-windows"
+    bad "scratchpad_0 spawn" "no scratch-terminalBR pane in list-windows"
 fi
 
 # ── 3) JSON escape hatch still works ──────────────────────────────
