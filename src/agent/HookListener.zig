@@ -147,13 +147,13 @@ pub fn poll(self: *HookListener) void {
         if (total > 0 and requestComplete(buf[0..total])) break;
         const now = compat.monotonicNow();
         if (now >= deadline) break;
-        const n_raw = posix.system.read(client_fd, @ptrCast(buf[total..].ptr), buf.len - total);
+        const n_raw = compat.fdRead(client_fd, @ptrCast(buf[total..].ptr), buf.len - total);
         if (n_raw > 0) {
             total += @intCast(n_raw);
             continue;
         }
         if (n_raw == 0) break; // peer closed
-        switch (posix.errno(n_raw)) {
+        switch (compat.fdErrno(n_raw)) {
             .AGAIN, .INTR => {
                 // posix.poll / posix.pollfd don't exist on the Windows target
                 // (ws2_32 has no pollfd, 0.17 std). The agent hook listener is a
