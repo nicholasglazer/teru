@@ -218,6 +218,19 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_tests.step);
 
+    if (os_tag == .linux) {
+        const ctl_test_mod = b.createModule(.{
+            .root_source_file = b.path("src/tools/teruwmctl/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        ctl_test_mod.addImport("teru", lib_mod);
+        ctl_test_mod.addOptions("build_options", build_options);
+        const ctl_tests = b.addTest(.{ .root_module = ctl_test_mod });
+        test_step.dependOn(&b.addRunArtifact(ctl_tests).step);
+    }
+
     // ── miozu compositor (optional, -Dcompositor=true) ────────────────
     if (enable_compositor and os_tag == .linux) {
         const miozu_mod = b.createModule(.{

@@ -771,7 +771,7 @@ test "ViMode half-page movement" {
 
     // Ctrl+D: half page down
     _ = vm.handleKey(0x04, &grid, &scroll, 100);
-    try std.testing.expectEqual(@as(u32, 124), vm.cursor_row); // 112 + 12 = clamped to 123
+    try std.testing.expectEqual(@as(u32, 123), vm.cursor_row); // 112 + 12, clamped to the last row
 
     // Reset
     vm.cursor_row = 112;
