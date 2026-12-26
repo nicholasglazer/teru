@@ -122,7 +122,7 @@ def run():
     env.pop("DISPLAY", None)
     wm = subprocess.Popen([TERUWM], env=env, stdout=subprocess.DEVNULL,
                           stderr=open(STDERR_LOG, "w"))
-    sock = wait_socket(f"{SOCK_DIR}/teruwm-mcp-*.sock", timeout=15)
+    sock = wait_socket(f"{SOCK_DIR}/teruwm-mcp-{wm.pid}.sock", timeout=15)
     r.check("00 compositor starts", sock is not None, sock or "")
     if not sock:
         wm.kill()
@@ -138,6 +138,8 @@ def run():
     # verify motion indirectly by moving into pane A, then dragging
     # from where we 'are' to somewhere else. If motion didn't land, the
     # drag would fail because nodeAtPoint wouldn't find pane A.
+    mcp(sock, "teruwm_spawn_terminal", {"workspace": 0})
+    time.sleep(0.4)
     mcp(sock, "teruwm_spawn_terminal", {"workspace": 0})
     mcp(sock, "teruwm_spawn_terminal", {"workspace": 0})
     time.sleep(0.3)
