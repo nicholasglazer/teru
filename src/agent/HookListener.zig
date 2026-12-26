@@ -42,7 +42,7 @@ pub const QueuedEvent = struct {
 // ── State ──────────────────────────────────────────────────────────
 
 allocator: std.mem.Allocator,
-server_fd: posix.fd_t,
+server_fd: compat.fd_t,
 socket_path: [108]u8,
 socket_path_len: usize,
 
@@ -76,8 +76,8 @@ pub fn init(allocator: std.mem.Allocator) !HookListener {
 }
 
 pub fn deinit(self: *HookListener) void {
-    _ = posix.system.close(self.server_fd);
-    _ = posix.system.unlink(@ptrCast(&self.socket_path));
+    _ = compat.closeFd(self.server_fd);
+    compat.unlinkZ(@ptrCast(&self.socket_path));
 
     // Free any queued events
     for (&self.queue) |*slot| {
@@ -196,7 +196,7 @@ pub fn poll(self: *HookListener) void {
 
     // Send HTTP 200 response with continue:true
     const response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"continue\":true}";
-    _ = posix.system.write(client_fd, response.ptr, response.len);
+    _ = compat.fdWrite(client_fd, response.ptr, response.len);
 }
 
 /// Dequeue the next event. Returns null if queue is empty.

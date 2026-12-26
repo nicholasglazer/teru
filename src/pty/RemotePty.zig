@@ -6,12 +6,13 @@
 //! ring buffer; pane read() drains from it.
 
 const std = @import("std");
+const compat = @import("../compat.zig");
 const posix = std.posix;
 const proto = @import("../server/protocol.zig");
 
 const RemotePty = @This();
 
-ipc_fd: posix.fd_t,
+ipc_fd: compat.fd_t,
 pane_id: u64,
 alive: bool = true,
 
@@ -55,7 +56,7 @@ pub const RingBuffer = struct {
 };
 
 /// Compat constants to match PosixPty interface where needed.
-pub const master: posix.fd_t = -1; // not used for remote
+pub const master: compat.fd_t = -1; // not used for remote
 pub const child_pid: ?posix.pid_t = null; // process lives on daemon side
 
 /// Read pending output from the ring buffer.

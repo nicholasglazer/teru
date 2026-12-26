@@ -199,7 +199,7 @@ pub fn openUrl(url: []const u8) void {
             if (devnull >= 0) {
                 _ = std.c.dup2(devnull, posix.STDOUT_FILENO);
                 _ = std.c.dup2(devnull, posix.STDERR_FILENO);
-                _ = posix.system.close(devnull);
+                _ = compat.closeFd(devnull);
             }
             const envp: [*:null]const ?[*:0]const u8 = @ptrCast(std.c.environ);
             _ = posix.system.execve(argv[0].?, &argv, @ptrCast(envp));

@@ -37,7 +37,7 @@ const PosixHandle = struct {
     }
 
     pub fn close(self: PosixHandle) void {
-        _ = posix.system.close(self.fd);
+        _ = compat.closeFd(self.fd);
     }
 
     pub fn read(self: PosixHandle, buf: []u8) !usize {
@@ -163,7 +163,7 @@ fn listenPosix(path: []const u8) IpcError!IpcHandle {
 
     const sock = std.c.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0);
     if (sock < 0) return IpcError.SocketFailed;
-    errdefer _ = posix.system.close(sock);
+    errdefer _ = compat.closeFd(sock);
 
     // Non-blocking
     const flags = std.c.fcntl(sock, posix.F.GETFL);
@@ -207,7 +207,7 @@ fn acceptPosix(server: IpcHandle) ?IpcHandle {
         if (posix.system.getsockopt(conn, posix.SOL.SOCKET, posix.SO.PEERCRED, @ptrCast(&cr), &cr_len) == 0) {
             const my_uid = compat.getUid();
             if (cr.uid != 0 and cr.uid != my_uid) {
-                _ = posix.system.close(conn);
+                _ = compat.closeFd(conn);
                 return null;
             }
         }
@@ -234,7 +234,7 @@ fn connectPosix(path: []const u8) IpcError!IpcHandle {
 
     const sock = std.c.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0);
     if (sock < 0) return IpcError.SocketFailed;
-    errdefer _ = posix.system.close(sock);
+    errdefer _ = compat.closeFd(sock);
 
     var addr: posix.sockaddr.un = std.mem.zeroes(posix.sockaddr.un);
     addr.family = posix.AF.UNIX;

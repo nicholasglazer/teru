@@ -8,6 +8,7 @@
 //! init or resize.
 
 const std = @import("std");
+const compat = @import("../compat.zig");
 const Allocator = std.mem.Allocator;
 const Grid = @import("../core/Grid.zig");
 const Color = Grid.Color;
@@ -473,12 +474,12 @@ test "TuiScreen: flush produces ANSI output" {
     screen.setCell(0, 1, 'i', .default, .default, .{});
 
     // Create a socketpair to capture output
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return; // skip if not available
 
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     const bytes_written = screen.flush(fds[0]);
     try std.testing.expect(bytes_written > 0);
@@ -502,10 +503,10 @@ test "TuiScreen: diff renders only changes" {
 
     screen.setCell(0, 0, 'A', .default, .default, .{});
 
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // First flush: full dirty, should be large
     const first = screen.flush(fds[0]);

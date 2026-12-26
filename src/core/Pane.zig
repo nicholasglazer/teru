@@ -218,7 +218,7 @@ pub fn initWithPty(allocator: Allocator, rows: u16, cols: u16, id: u64, spawn_co
 }
 
 /// Create a pane backed by a daemon IPC stream (no local PTY).
-pub fn initRemote(allocator: Allocator, rows: u16, cols: u16, id: u64, ipc_fd: posix.fd_t, spawn_config: SpawnConfig) !Pane {
+pub fn initRemote(allocator: Allocator, rows: u16, cols: u16, id: u64, ipc_fd: compat.fd_t, spawn_config: SpawnConfig) !Pane {
     var grid = try Grid.init(allocator, rows, cols);
     errdefer grid.deinit(allocator);
     grid.tab_width = spawn_config.tab_width;
@@ -413,7 +413,7 @@ pub fn ptyIsAlive(self: *const Pane) bool {
     };
 }
 
-pub fn ptyMasterFd(self: *const Pane) posix.fd_t {
+pub fn ptyMasterFd(self: *const Pane) compat.fd_t {
     return switch (self.backend) {
         .local => |p| p.master,
         .remote => |r| r.ipc_fd,

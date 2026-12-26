@@ -257,7 +257,7 @@ fn redirectDaemonStdio(name: []const u8) void {
     const devnull = posix.system.open("/dev/null", .{ .ACCMODE = .RDONLY }, @as(std.posix.mode_t, 0));
     if (devnull >= 0) {
         _ = std.c.dup2(devnull, 0);
-        if (devnull > 2) _ = posix.system.close(devnull);
+        if (devnull > 2) _ = compat.closeFd(devnull);
     }
     var path_buf: [256]u8 = undefined;
     if (daemonLogPath(&path_buf, name)) |log_path| {
@@ -266,7 +266,7 @@ fn redirectDaemonStdio(name: []const u8) void {
         if (logfd >= 0) {
             _ = std.c.dup2(logfd, 1);
             _ = std.c.dup2(logfd, 2);
-            if (logfd > 2) _ = posix.system.close(logfd);
+            if (logfd > 2) _ = compat.closeFd(logfd);
         }
     }
 }
@@ -438,7 +438,7 @@ pub fn updateLatestAgentTask(graph: *ProcessGraph, task: []const u8) void {
 
 /// Poll daemon IPC socket for tagged PTY output and feed to each
 /// pane's VtParser. Returns true if anything was processed.
-pub fn pollDaemonOutput(fd: posix.fd_t, mux: *Multiplexer, buf: []u8) bool {
+pub fn pollDaemonOutput(fd: compat.fd_t, mux: *Multiplexer, buf: []u8) bool {
     var any = false;
     var hdr: daemon_proto.Header = undefined;
     var recv_buf: [daemon_proto.max_payload]u8 = undefined;
@@ -500,7 +500,7 @@ pub fn parseWorkspaceNames(mux: *Multiplexer, payload: []const u8) void {
 /// Format: [active_ws:1][ws_count:1]
 ///   per-ws × N: [layout:1][pane_count:1][ratio_x100:1][reserved:1][active_pane_id:8]
 ///   per-pane (ordered by workspace position): [pane_id:8][rows:2][cols:2][ws_idx:1]
-pub fn parseDaemonStateSync(daemon_fd: posix.fd_t, mux: *Multiplexer, payload: []const u8) void {
+pub fn parseDaemonStateSync(daemon_fd: compat.fd_t, mux: *Multiplexer, payload: []const u8) void {
     if (payload.len < 2) return;
     const active_ws = payload[0];
     const ws_count = @min(payload[1], 10);
@@ -595,7 +595,7 @@ pub fn parseDaemonStateSync(daemon_fd: posix.fd_t, mux: *Multiplexer, payload: [
 }
 
 /// Send a command to the daemon (for windowed-daemon mode).
-pub fn sendDaemonCommand(fd: posix.fd_t, cmd: daemon_proto.Command, arg: ?u8) void {
+pub fn sendDaemonCommand(fd: compat.fd_t, cmd: daemon_proto.Command, arg: ?u8) void {
     var buf: [2]u8 = undefined;
     buf[0] = @intFromEnum(cmd);
     const len: usize = if (arg) |a| blk: {
@@ -606,7 +606,7 @@ pub fn sendDaemonCommand(fd: posix.fd_t, cmd: daemon_proto.Command, arg: ?u8) vo
 }
 
 /// Send keyboard input to the daemon's active pane.
-pub fn sendDaemonInput(fd: posix.fd_t, data: []const u8) void {
+pub fn sendDaemonInput(fd: compat.fd_t, data: []const u8) void {
     _ = daemon_proto.sendMessage(fd, .active_input, data);
 }
 

@@ -216,7 +216,7 @@ pub fn runSessionAttach(session_name: []const u8) !void {
         common.outFmt(&buf, "[teru] Session '{s}' not found\n", .{session_name});
         return;
     };
-    defer _ = posix.system.close(sock);
+    defer _ = compat.closeFd(sock);
 
     common.out("[teru] Attached to session\n");
 

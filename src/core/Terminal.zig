@@ -18,7 +18,7 @@ const State = if (builtin.os.tag == .windows) struct {
     original_output_cp: u32 = 0, // console output code page, restored on exit
 } else struct {
     original_termios: ?posix.termios = null,
-    host_fd: posix.fd_t,
+    host_fd: compat.fd_t,
 };
 
 state: State,
@@ -369,7 +369,7 @@ test "Terminal: init returns valid state" {
     if (builtin.os.tag == .windows) {
         _ = t.state.stdin_handle;
     } else {
-        try std.testing.expectEqual(@as(posix.fd_t, 0), t.state.host_fd);
+        try std.testing.expectEqual(@as(compat.fd_t, 0), t.state.host_fd);
     }
 }
 

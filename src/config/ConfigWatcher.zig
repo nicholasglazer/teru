@@ -12,7 +12,7 @@ const compat = @import("../compat.zig");
 
 const ConfigWatcher = @This();
 
-fd: if (builtin.os.tag == .windows) i32 else posix.fd_t,
+fd: if (builtin.os.tag == .windows) i32 else compat.fd_t,
 wd: i32, // watch descriptor (inotify) or 0 (kqueue/poll)
 last_mtime: i128 = 0, // for polling fallback
 
@@ -40,13 +40,13 @@ pub fn deinit(self: *ConfigWatcher) void {
         .linux => {
             const linux = std.os.linux;
             _ = linux.inotify_rm_watch(@intCast(self.fd), self.wd);
-            _ = posix.system.close(self.fd);
+            _ = compat.closeFd(self.fd);
         },
         .macos => {
-            if (self.fd >= 0) _ = posix.system.close(self.fd); // kqueue
+            if (self.fd >= 0) _ = compat.closeFd(self.fd); // kqueue
             // On macOS `wd` holds the watched file fd (initKqueue), not an
             // inotify descriptor — it was leaked on every deinit.
-            if (self.wd >= 0) _ = posix.system.close(self.wd);
+            if (self.wd >= 0) _ = compat.closeFd(self.wd);
         },
         else => {},
     }
@@ -70,7 +70,7 @@ fn initInotify() ?ConfigWatcher {
 
     const wd = linux.inotify_add_watch(@intCast(fd), dir_z, linux.IN.MODIFY | linux.IN.CLOSE_WRITE | linux.IN.CREATE | linux.IN.MOVED_TO);
     if (@as(isize, @bitCast(wd)) < 0) {
-        _ = posix.system.close(@intCast(fd));
+        _ = compat.closeFd(@intCast(fd));
         return null;
     }
 
@@ -119,7 +119,7 @@ fn initKqueue() ?ConfigWatcher {
     // Create kqueue
     const kq = std.c.kqueue();
     if (kq < 0) {
-        _ = posix.system.close(file_fd);
+        _ = compat.closeFd(file_fd);
         return null;
     }
 
@@ -135,8 +135,8 @@ fn initKqueue() ?ConfigWatcher {
     var empty_events: [1]std.posix.Kevent = undefined;
     const rc = std.posix.system.kevent(kq, &changelist, 1, &empty_events, 0, null);
     if (rc < 0) {
-        _ = posix.system.close(file_fd);
-        _ = posix.system.close(kq);
+        _ = compat.closeFd(file_fd);
+        _ = compat.closeFd(kq);
         return null;
     }
 

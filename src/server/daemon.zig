@@ -46,8 +46,8 @@ mux: *Multiplexer,
 graph: *ProcessGraph,
 mcp: ?*McpServer,
 hooks: *const Hooks,
-socket_fd: posix.fd_t,
-client_fd: ?posix.fd_t,
+socket_fd: compat.fd_t,
+client_fd: ?compat.fd_t,
 socket_path: [socket_path_max]u8,
 socket_path_len: usize,
 session_name: []const u8,
@@ -293,10 +293,10 @@ pub fn run(self: *Daemon) void {
 pub fn deinit(self: *Daemon) void {
     if (self.poll_fds.len > 0) self.allocator.free(self.poll_fds);
     if (self.client_fd) |cfd| {
-        _ = posix.system.close(cfd);
+        _ = compat.closeFd(cfd);
         self.client_fd = null;
     }
-    _ = posix.system.close(self.socket_fd);
+    _ = compat.closeFd(self.socket_fd);
 
     // Unlink socket file
     var unlink_buf: [socket_path_max + 1]u8 = undefined;
@@ -316,7 +316,7 @@ fn tryAcceptClient(self: *Daemon) void {
 
     // Only one client at a time — disconnect previous
     if (self.client_fd) |old| {
-        _ = posix.system.close(old);
+        _ = compat.closeFd(old);
     }
 
     self.client_fd = client.rawFd();
@@ -686,7 +686,7 @@ fn sendWorkspaceNames(self: *Daemon) void {
 
 fn disconnectClient(self: *Daemon) void {
     if (self.client_fd) |cfd| {
-        _ = posix.system.close(cfd);
+        _ = compat.closeFd(cfd);
         self.client_fd = null;
     }
 }
@@ -799,7 +799,7 @@ pub fn sessionSocketPath(name: []const u8, buf: *[socket_path_max]u8) ?[]const u
 }
 
 /// Connect to an existing daemon session. Returns the connected socket fd.
-pub fn connectToSession(name: []const u8) !posix.fd_t {
+pub fn connectToSession(name: []const u8) !compat.fd_t {
     var path_buf: [socket_path_max]u8 = undefined;
     const path = sessionSocketPath(name, &path_buf) orelse return error.PathTooLong;
 
@@ -854,7 +854,7 @@ fn listSessionsPosix(buf: *[1024]u8) ?[]const u8 {
 
             // Try connecting to verify it's alive
             const sock = connectToSession(session_name) catch continue;
-            _ = posix.system.close(sock);
+            _ = compat.closeFd(sock);
 
             if (len + session_name.len + 1 < buf.len) {
                 @memcpy(buf[len .. len + session_name.len], session_name);
@@ -911,7 +911,7 @@ test "grid re-sync chunking does not overflow when a snapshot exceeds one chunk"
     inline for (.{ chunk_max, chunk_max + 1, chunk_max * 3 + 5, 4180 }) |n| {
         var sent: usize = 0;
         while (sent < n) {
-            const take = @min(chunk_max, n - sent);
+            const take: usize = @min(chunk_max, n - sent);
             const end = 8 + take; // must stay usize — the site of the old overflow
             try std.testing.expect(end <= buf_len);
             sent += take;

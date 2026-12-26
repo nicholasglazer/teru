@@ -39,7 +39,7 @@ pub const Target = enum { teru, teruwm };
 const max_line: usize = 65536;
 const max_response: usize = 65536;
 
-fn stdinFd() std.posix.fd_t {
+fn stdinFd() compat.fd_t {
     if (builtin.os.tag == .windows) {
         const k = struct {
             extern "kernel32" fn GetStdHandle(n: u32) callconv(.c) *anyopaque;
@@ -48,7 +48,7 @@ fn stdinFd() std.posix.fd_t {
     }
     return 0;
 }
-fn stdoutFd() std.posix.fd_t {
+fn stdoutFd() compat.fd_t {
     if (builtin.os.tag == .windows) {
         const k = struct {
             extern "kernel32" fn GetStdHandle(n: u32) callconv(.c) *anyopaque;
@@ -78,13 +78,13 @@ pub fn run(io: std.Io, target: Target) !void {
     // negligible (one opendir + readdir).
     const teru_sock: ?[]const u8 = if (target == .teru) (findSocket() orelse {
         const msg = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"No teru MCP socket found. Set TERU_MCP_SOCKET or run teru first.\"},\"id\":null}\n";
-        _ = std.c.write(stdoutFd(), msg.ptr, msg.len);
+        _ = compat.fdWrite(stdoutFd(), msg.ptr, msg.len);
         return error.NoSocket;
     }) else null;
 
     if (target == .teruwm and forward.findTeruwmSocket() == null) {
         const msg = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"No teruwm MCP socket found. Set TERUWM_MCP_SOCKET or start teruwm first.\"},\"id\":null}\n";
-        _ = std.c.write(stdoutFd(), msg.ptr, msg.len);
+        _ = compat.fdWrite(stdoutFd(), msg.ptr, msg.len);
         return error.NoSocket;
     }
 
@@ -106,8 +106,8 @@ pub fn run(io: std.Io, target: Target) !void {
         if (read_only and isBlockedToolCall(line)) {
             var err_buf: [512]u8 = undefined;
             if (rejectToolCall(line, &err_buf)) |err_json| {
-                _ = std.c.write(stdoutFd(), err_json.ptr, err_json.len);
-                _ = std.c.write(stdoutFd(), "\n", 1);
+                _ = compat.fdWrite(stdoutFd(), err_json.ptr, err_json.len);
+                _ = compat.fdWrite(stdoutFd(), "\n", 1);
             }
             continue;
         }
@@ -122,20 +122,20 @@ pub fn run(io: std.Io, target: Target) !void {
                 .teru => "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Cannot connect to teru socket\"},\"id\":null}\n",
                 .teruwm => "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Cannot reach teruwm socket\"},\"id\":null}\n",
             };
-            _ = std.c.write(stdoutFd(), err_msg.ptr, err_msg.len);
+            _ = compat.fdWrite(stdoutFd(), err_msg.ptr, err_msg.len);
             continue;
         }
 
         if (read_only and std.mem.find(u8, line, "\"tools/list\"") != null) {
             var filter_buf: [max_response]u8 = undefined;
             if (filterToolsList(resp, &filter_buf)) |filtered| {
-                _ = std.c.write(stdoutFd(), filtered.ptr, filtered.len);
-                _ = std.c.write(stdoutFd(), "\n", 1);
+                _ = compat.fdWrite(stdoutFd(), filtered.ptr, filtered.len);
+                _ = compat.fdWrite(stdoutFd(), "\n", 1);
                 continue;
             }
         }
-        _ = std.c.write(stdoutFd(), resp.ptr, resp.len);
-        _ = std.c.write(stdoutFd(), "\n", 1);
+        _ = compat.fdWrite(stdoutFd(), resp.ptr, resp.len);
+        _ = compat.fdWrite(stdoutFd(), "\n", 1);
     }
 }
 
@@ -166,7 +166,7 @@ fn forwardToTeruwm(line: []const u8, out: []u8) ?[]const u8 {
 fn readLine(buf: []u8) ?[]const u8 {
     var pos: usize = 0;
     while (pos < buf.len) {
-        const rc = std.c.read(stdinFd(), buf[pos..].ptr, 1);
+        const rc = compat.fdRead(stdinFd(), buf[pos..].ptr, 1);
         if (rc <= 0) {
             if (pos == 0) return null;
             return buf[0..pos];

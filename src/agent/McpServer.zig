@@ -35,18 +35,18 @@ const max_request: usize = 65536;
 const max_response: usize = 65536;
 const socket_path_max: usize = 108; // Unix domain socket sun_path limit
 
-/// Invalid-fd sentinel. `posix.fd_t` is `c_int` on POSIX (−1 is the
+/// Invalid-fd sentinel. `compat.fd_t` is `c_int` on POSIX (−1 is the
 /// conventional invalid value) and `*anyopaque` on Windows (HANDLE).
 /// This module only runs on POSIX at runtime — Windows never reaches
 /// the daemon path — but the field declarations must still type-check.
-const invalid_fd: posix.fd_t = if (builtin.os.tag == .windows)
+const invalid_fd: compat.fd_t = if (builtin.os.tag == .windows)
     @ptrFromInt(std.math.maxInt(usize))
 else
     -1;
 
 socket_path: [socket_path_max]u8,
 socket_path_len: usize,
-socket_fd: posix.fd_t,
+socket_fd: compat.fd_t,
 multiplexer: *Multiplexer,
 graph: *ProcessGraph,
 allocator: Allocator,
@@ -66,8 +66,8 @@ read_only: bool = false,
 // can connect to teru + teruwm events with one handshake.
 event_socket_path: [socket_path_max]u8 = undefined,
 event_socket_path_len: usize = 0,
-event_socket_fd: posix.fd_t = invalid_fd,
-event_subscriber_fd: posix.fd_t = invalid_fd,
+event_socket_fd: compat.fd_t = invalid_fd,
+event_subscriber_fd: compat.fd_t = invalid_fd,
 // Screen dimensions for PTY resize after pane creation
 screen_width: u32 = 0,
 screen_height: u32 = 0,
@@ -129,9 +129,9 @@ pub fn getSocketPath(self: *const McpServer) []const u8 {
 }
 
 pub fn deinit(self: *McpServer) void {
-    _ = posix.system.close(self.socket_fd);
-    if (self.event_subscriber_fd != invalid_fd) _ = posix.system.close(self.event_subscriber_fd);
-    if (self.event_socket_fd != invalid_fd) _ = posix.system.close(self.event_socket_fd);
+    _ = compat.closeFd(self.socket_fd);
+    if (self.event_subscriber_fd != invalid_fd) _ = compat.closeFd(self.event_subscriber_fd);
+    if (self.event_socket_fd != invalid_fd) _ = compat.closeFd(self.event_socket_fd);
 
     // Unlink socket files
     var unlink_buf: [socket_path_max + 1]u8 = undefined;
@@ -167,7 +167,7 @@ pub fn poll(self: *McpServer) void {
             const flags = std.c.fcntl(fd, F_GETFL);
             if (flags >= 0) _ = std.c.fcntl(fd, F_SETFL, flags | O_NONBLOCK);
             // Replace any prior subscriber.
-            if (self.event_subscriber_fd != invalid_fd) _ = posix.system.close(self.event_subscriber_fd);
+            if (self.event_subscriber_fd != invalid_fd) _ = compat.closeFd(self.event_subscriber_fd);
             self.event_subscriber_fd = fd;
         }
     }
@@ -189,7 +189,7 @@ pub fn emitEvent(self: *McpServer, json_line: []const u8) void {
     @memcpy(buf[0..n], json_line[0..n]);
     buf[n] = '\n';
     const total = n + 1;
-    const w = std.c.write(self.event_subscriber_fd, &buf, total);
+    const w = compat.fdWrite(self.event_subscriber_fd, &buf, total);
     // EAGAIN on a non-blocking socket means the kernel buffer is full;
     // drop this event but keep the subscriber. Only close on real
     // terminal errors (EPIPE, EBADF, etc). Before this fix the branch
@@ -199,11 +199,11 @@ pub fn emitEvent(self: *McpServer, json_line: []const u8) void {
     if (w < 0) {
         const errno = std.c._errno().*;
         if (errno == EAGAIN) return; // keep subscriber, drop event
-        _ = posix.system.close(self.event_subscriber_fd);
+        _ = compat.closeFd(self.event_subscriber_fd);
         self.event_subscriber_fd = invalid_fd;
     } else if (w == 0) {
         // 0 isn't normal for stream sockets — treat as closed.
-        _ = posix.system.close(self.event_subscriber_fd);
+        _ = compat.closeFd(self.event_subscriber_fd);
         self.event_subscriber_fd = invalid_fd;
     }
 }
@@ -317,7 +317,7 @@ pub const framework_config: F.Config = .{
     },
 };
 
-fn handleRequest(self: *McpServer, conn_fd: posix.fd_t) void {
+fn handleRequest(self: *McpServer, conn_fd: compat.fd_t) void {
     F.handleRequestFd(self, conn_fd, &framework_config);
 }
 

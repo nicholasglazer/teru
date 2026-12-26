@@ -7,6 +7,7 @@
 //! - Diff-based output — only changed cells are re-emitted
 
 const std = @import("std");
+const compat = @import("../compat.zig");
 const posix = std.posix;
 const Allocator = std.mem.Allocator;
 const TuiScreen = @import("TuiScreen.zig");
@@ -27,7 +28,7 @@ const Self = @This();
 
 screen: *TuiScreen,
 allocator: Allocator,
-daemon_fd: posix.fd_t,
+daemon_fd: compat.fd_t,
 /// Gap (in cells) between panes + screen edge; set from teru.conf
 /// (`tui_pane_gap`). The mouse hit-test in modes/tui.zig reads this same field
 /// so click geometry stays identical to render geometry.
@@ -209,7 +210,7 @@ const status_layout: Color = .{ .indexed = 6 }; // cyan accent (follows the live
 const status_active_fg: Color = .{ .rgb = .{ .r = 0x23, .g = 0x27, .b = 0x33 } }; // dark text on orange
 const status_active_bg: Color = .{ .rgb = .{ .r = 0xff, .g = 0x98, .b = 0x37 } }; // orange highlight for active ws
 
-pub fn init(screen: *TuiScreen, allocator: Allocator, daemon_fd: posix.fd_t) Self {
+pub fn init(screen: *TuiScreen, allocator: Allocator, daemon_fd: compat.fd_t) Self {
     return .{ .screen = screen, .allocator = allocator, .daemon_fd = daemon_fd };
 }
 

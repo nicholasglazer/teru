@@ -21,7 +21,7 @@
 //!         .tool_table = &tool_table,
 //!         .tools_list_body = tools_list_body_comptime,
 //!     };
-//!     pub fn handleRequest(self: *Self, fd: posix.fd_t) void {
+//!     pub fn handleRequest(self: *Self, fd: compat.fd_t) void {
 //!         F.handleRequestFd(self, fd, &config);
 //!     }
 //!     pub fn dispatch(self: *Self, body, resp) []const u8 {
@@ -37,10 +37,10 @@
 //! layering. The framework only owns the request/response path.
 
 const std = @import("std");
+const compat = @import("../compat.zig");
 const builtin = @import("builtin");
 const posix = std.posix;
 const tools = @import("McpTools.zig");
-const compat = @import("../compat.zig");
 
 /// Framing of request/response bytes on the wire.
 pub const Framing = enum {
@@ -183,7 +183,7 @@ pub fn Framework(comptime Impl: type) type {
         /// the framed response back. Framing decided by `config.framing`.
         /// Silent partial-write is fine here — clients retry on a fresh
         /// connection (this is a single-request socket protocol).
-        pub fn handleRequestFd(impl: *Impl, conn_fd: posix.fd_t, config: *const Config) void {
+        pub fn handleRequestFd(impl: *Impl, conn_fd: compat.fd_t, config: *const Config) void {
             const poll_in: i16 = 0x001; // POLLIN
             var req_buf: [max_request]u8 = undefined;
             var total: usize = 0;
@@ -197,7 +197,7 @@ pub fn Framework(comptime Impl: type) type {
 
             while (total < req_buf.len) {
                 if (compat.monotonicNow() >= deadline) break;
-                const rc = std.c.read(conn_fd, req_buf[total..].ptr, req_buf.len - total);
+                const rc = compat.fdRead(conn_fd, req_buf[total..].ptr, req_buf.len - total);
                 if (rc < 0) {
                     // The accepted fd is non-blocking (ipc.acceptPosix) and
                     // the event loop wakes us as soon as the *connection*
@@ -262,8 +262,8 @@ pub fn Framework(comptime Impl: type) type {
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n",
                         .{json_response.len},
                     ) catch return;
-                    _ = std.c.write(conn_fd, h.ptr, h.len);
-                    _ = std.c.write(conn_fd, json_response.ptr, json_response.len);
+                    _ = compat.fdWrite(conn_fd, h.ptr, h.len);
+                    _ = compat.fdWrite(conn_fd, json_response.ptr, json_response.len);
                 },
                 .line_json => {
                     var body_len = total;
@@ -278,9 +278,9 @@ pub fn Framework(comptime Impl: type) type {
                     const end = json_response.len;
                     if (end < resp_buf.len) {
                         resp_buf[end] = '\n';
-                        _ = std.c.write(conn_fd, &resp_buf, end + 1);
+                        _ = compat.fdWrite(conn_fd, &resp_buf, end + 1);
                     } else {
-                        _ = std.c.write(conn_fd, json_response.ptr, json_response.len);
+                        _ = compat.fdWrite(conn_fd, json_response.ptr, json_response.len);
                     }
                 },
             }

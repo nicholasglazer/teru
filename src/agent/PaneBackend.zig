@@ -58,7 +58,7 @@ const Context = struct {
 
 socket_path: [socket_path_max]u8,
 socket_path_len: usize,
-socket_fd: posix.fd_t,
+socket_fd: compat.fd_t,
 client_fd: i32, // connected Claude Code client (-1 if none)
 multiplexer: *Multiplexer,
 graph: *ProcessGraph,
@@ -99,10 +99,10 @@ pub fn init(allocator: Allocator, mux: *Multiplexer, graph: *ProcessGraph) !Pane
 
 pub fn deinit(self: *PaneBackend) void {
     if (self.client_fd >= 0) {
-        if (builtin.os.tag != .windows) _ = posix.system.close(self.client_fd);
+        if (builtin.os.tag != .windows) _ = compat.closeFd(self.client_fd);
         self.client_fd = -1;
     }
-    _ = posix.system.close(self.socket_fd);
+    _ = compat.closeFd(self.socket_fd);
 
     // Unlink socket file
     var unlink_buf: [socket_path_max + 1]u8 = undefined;
@@ -140,7 +140,7 @@ pub fn poll(self: *PaneBackend) void {
     }
     if (rc == 0) {
         // Client disconnected
-        if (builtin.os.tag != .windows) _ = posix.system.close(self.client_fd);
+        if (builtin.os.tag != .windows) _ = compat.closeFd(self.client_fd);
         self.client_fd = -1;
         self.line_len = 0;
         return;

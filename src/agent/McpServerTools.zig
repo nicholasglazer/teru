@@ -34,11 +34,11 @@ const max_request: usize = 65536;
 const max_response: usize = 65536;
 const socket_path_max: usize = 108; // Unix domain socket sun_path limit
 
-/// Invalid-fd sentinel. `posix.fd_t` is `c_int` on POSIX (−1 is the
+/// Invalid-fd sentinel. `compat.fd_t` is `c_int` on POSIX (−1 is the
 /// conventional invalid value) and `*anyopaque` on Windows (HANDLE).
 /// This module only runs on POSIX at runtime — Windows never reaches
 /// the daemon path — but the field declarations must still type-check.
-const invalid_fd: posix.fd_t = if (builtin.os.tag == .windows)
+const invalid_fd: compat.fd_t = if (builtin.os.tag == .windows)
     @ptrFromInt(std.math.maxInt(usize))
 else
     -1;

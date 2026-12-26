@@ -5,6 +5,7 @@
 //! All I/O uses raw C read/write — no std.Io (daemon may not have a window).
 
 const std = @import("std");
+const compat = @import("../compat.zig");
 const builtin = @import("builtin");
 const posix = std.posix;
 
@@ -149,7 +150,7 @@ pub const max_payload: usize = 65536;
 
 /// Send a framed message over a file descriptor.
 /// Uses raw C write — suitable for sockets and pipes.
-pub fn sendMessage(fd: posix.fd_t, tag: Tag, payload: []const u8) bool {
+pub fn sendMessage(fd: compat.fd_t, tag: Tag, payload: []const u8) bool {
     if (payload.len > max_payload) return false;
     const hdr = Header{ .tag = tag, .len = @intCast(payload.len) };
     const hdr_bytes = hdr.toBytes();
@@ -162,7 +163,7 @@ pub fn sendMessage(fd: posix.fd_t, tag: Tag, payload: []const u8) bool {
 
 /// Receive a framed message from a file descriptor (non-blocking).
 /// Returns the payload slice within `payload_buf`, or null on EAGAIN/EOF/error.
-pub fn recvMessage(fd: posix.fd_t, header_out: *Header, payload_buf: []u8) ?[]const u8 {
+pub fn recvMessage(fd: compat.fd_t, header_out: *Header, payload_buf: []u8) ?[]const u8 {
     var hdr_bytes: [header_size]u8 = undefined;
     // Complete the 5-byte header. A single read() can return a PARTIAL header
     // when it spans AF_UNIX segments (the two writeAll calls in sendMessage, or
@@ -173,13 +174,13 @@ pub fn recvMessage(fd: posix.fd_t, header_out: *Header, payload_buf: []u8) ?[]co
     {
         var got: usize = 0;
         while (got < header_size) {
-            const rc = std.c.read(fd, hdr_bytes[got..].ptr, header_size - got);
+            const rc = compat.fdRead(fd, hdr_bytes[got..].ptr, header_size - got);
             if (rc > 0) {
                 got += @intCast(rc);
                 continue;
             }
             if (rc == 0) return null; // EOF (nothing pending, or mid-header)
-            switch (posix.errno(rc)) {
+            switch (compat.fdErrno(rc)) {
                 .INTR => continue,
                 .AGAIN => {
                     if (got == 0) return null; // idle non-blocking socket — no frame
@@ -211,13 +212,13 @@ pub fn recvMessage(fd: posix.fd_t, header_out: *Header, payload_buf: []u8) ?[]co
     const payload_len: usize = hdr.len;
     var total: usize = 0;
     while (total < payload_len) {
-        const rc = std.c.read(fd, payload_buf[total..].ptr, payload_len - total);
+        const rc = compat.fdRead(fd, payload_buf[total..].ptr, payload_len - total);
         if (rc > 0) {
             total += @intCast(rc);
             continue;
         }
         if (rc == 0) return null; // EOF mid-frame
-        switch (posix.errno(rc)) {
+        switch (compat.fdErrno(rc)) {
             .AGAIN, .INTR => {
                 // Body not fully here yet — block until the fd is readable
                 // again rather than abandoning a half-read frame. The 2s cap
@@ -277,17 +278,17 @@ pub fn decodeResize(payload: []const u8) ?struct { rows: u16, cols: u16 } {
 /// pane corrupted (the garble-under-load symptom). Now we wait for the socket to
 /// drain and finish the frame; a bounded poll keeps a dead peer from wedging the
 /// single-threaded daemon forever.
-fn writeAll(fd: posix.fd_t, data: []const u8) bool {
+fn writeAll(fd: compat.fd_t, data: []const u8) bool {
     const POLLOUT: i16 = 0x004;
     var written: usize = 0;
     while (written < data.len) {
-        const rc = std.c.write(fd, data[written..].ptr, data.len - written);
+        const rc = compat.fdWrite(fd, data[written..].ptr, data.len - written);
         if (rc > 0) {
             written += @intCast(rc);
             continue;
         }
         if (rc == 0) return false;
-        switch (posix.errno(rc)) {
+        switch (compat.fdErrno(rc)) {
             .INTR => continue,
             .AGAIN => {
                 // POSIX-only writability wait (see recvMessage note above).
@@ -370,12 +371,12 @@ test "Header: zero-length payload" {
 
 test "sendMessage/recvMessage: round-trip via socketpair" {
     // Create a Unix socketpair for testing
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return; // skip if socketpair not available
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // Send a message on fds[0]
     const payload = "hello daemon";
@@ -392,12 +393,12 @@ test "sendMessage/recvMessage: round-trip via socketpair" {
 }
 
 test "sendMessage/recvMessage: resize message round-trip" {
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return;
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     const resize_payload = encodeResize(50, 132);
     const ok = sendMessage(fds[0], .resize, &resize_payload);
@@ -415,12 +416,12 @@ test "sendMessage/recvMessage: resize message round-trip" {
 }
 
 test "sendMessage: empty payload (detach)" {
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return;
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     const ok = sendMessage(fds[0], .detach, "");
     try std.testing.expect(ok);
@@ -436,17 +437,17 @@ test "sendMessage: empty payload (detach)" {
 // ── Robustness tests ─────────────────────────────────────────────
 
 test "recvMessage: partial header (1 byte)" {
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return;
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // Write only 1 byte of a 5-byte header, then close sender so reader gets EOF.
     const one_byte = [_]u8{0};
-    _ = std.c.write(fds[0], &one_byte, 1);
-    _ = posix.system.close(fds[0]);
+    _ = compat.fdWrite(fds[0], &one_byte, 1);
+    _ = compat.closeFd(fds[0]);
 
     // recvMessage should see a short read (1 != 5) and return null.
     var hdr: Header = undefined;
@@ -455,12 +456,12 @@ test "recvMessage: partial header (1 byte)" {
 }
 
 test "recvMessage: invalid tag byte" {
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return;
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // Send a full 5-byte header with tag=255 (invalid).
     const bad_hdr = [_]u8{ 255, 0, 0, 0, 0 };
@@ -472,12 +473,12 @@ test "recvMessage: invalid tag byte" {
 }
 
 test "recvMessage: payload larger than buffer" {
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return;
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // Craft a header claiming len=100000, which exceeds the 65536-byte recv buffer.
     const hdr_obj = Header{ .tag = .output, .len = 100000 };
@@ -490,12 +491,12 @@ test "recvMessage: payload larger than buffer" {
 }
 
 test "recvMessage: zero-length payload" {
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return;
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // Send a valid message with zero-length payload.
     try std.testing.expect(sendMessage(fds[0], .request_sync, ""));
@@ -509,12 +510,12 @@ test "recvMessage: zero-length payload" {
 }
 
 test "sendMessage: payload exceeds max_payload" {
-    var fds: [2]posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     const rc = std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     if (rc != 0) return;
 
-    defer _ = posix.system.close(fds[0]);
-    defer _ = posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // 70000 bytes exceeds max_payload (65536), sendMessage must return false.
     const oversized: [70000]u8 = @splat(0xAA);

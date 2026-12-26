@@ -260,11 +260,11 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, restore: ?RestoreInfo, wm_c
     return runImpl(allocator, io, restore, null, wm_class);
 }
 
-pub fn runDaemon(allocator: std.mem.Allocator, io: std.Io, daemon_fd: posix.fd_t, wm_class: ?[]const u8) !void {
+pub fn runDaemon(allocator: std.mem.Allocator, io: std.Io, daemon_fd: compat.fd_t, wm_class: ?[]const u8) !void {
     return runImpl(allocator, io, null, daemon_fd, wm_class);
 }
 
-fn runImpl(allocator: std.mem.Allocator, io: std.Io, restore: ?RestoreInfo, daemon_fd: ?posix.fd_t, wm_class: ?[]const u8) !void {
+fn runImpl(allocator: std.mem.Allocator, io: std.Io, restore: ?RestoreInfo, daemon_fd: ?compat.fd_t, wm_class: ?[]const u8) !void {
     // Load configuration from ~/.config/teru/teru.conf (defaults if missing)
     var config = try Config.load(allocator, io);
     defer config.deinit();
@@ -1698,7 +1698,7 @@ fn runImpl(allocator: std.mem.Allocator, io: std.Io, restore: ?RestoreInfo, daem
         // event drain) that aren't fd-driven.
         //
         // Linux-only: the poll-based wait depends on Wayland/X11
-        // display fds and on posix.fd_t being an integer (on Windows
+        // display fds and on compat.fd_t being an integer (on Windows
         // it's HANDLE = *anyopaque, so the ConfigWatcher.fd / pollfd
         // unification doesn't type-check). macOS' platform.Platform
         // doesn't expose a displayFd either. On non-Linux we fall
@@ -1729,7 +1729,7 @@ fn runImpl(allocator: std.mem.Allocator, io: std.Io, restore: ?RestoreInfo, daem
             waitForInput(@intCast(win.displayFd()), &mux, daemon_fd_c, hook_fd, watcher_fd, timeout_ms);
         } else {
             // Non-Linux fallback — matches 0.6.2 behaviour. macOS +
-            // Windows don't expose a displayFd, and posix.fd_t on
+            // Windows don't expose a displayFd, and compat.fd_t on
             // Windows is HANDLE (not an integer), so the poll-based
             // path doesn't type-check there. Same 8 / 16 ms cadence
             // as pre-0.6.3.

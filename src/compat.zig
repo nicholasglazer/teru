@@ -910,11 +910,60 @@ fn mkdirAllTo(path: []const u8) void {
         if (path[i] == '/') {
             @memcpy(path_z[0..i], path[0..i]);
             path_z[i] = 0;
-            _ = std.c.mkdir(@ptrCast(path_z[0..i :0]), 0o755);
+            _ = mkdirZ(@ptrCast(path_z[0..i :0]));
         }
     }
     @memcpy(path_z[0..path.len], path);
     path_z[path.len] = 0;
-    _ = std.c.mkdir(@ptrCast(path_z[0..path.len :0]), 0o755);
+    _ = mkdirZ(@ptrCast(path_z[0..path.len :0]));
 }
 
+
+// -- Descriptor portability (POSIX fd / Win32 HANDLE) --
+const is_windows = builtin.os.tag == .windows;
+pub const fd_t = if (is_windows) std.os.windows.HANDLE else std.posix.fd_t;
+const win_io = if (is_windows) struct {
+    extern "kernel32" fn CloseHandle(h: std.os.windows.HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn ReadFile(h: std.os.windows.HANDLE, buf: [*]u8, n: u32, got: ?*u32, ov: ?*anyopaque) callconv(.winapi) c_int;
+    extern "kernel32" fn WriteFile(h: std.os.windows.HANDLE, buf: [*]const u8, n: u32, got: ?*u32, ov: ?*anyopaque) callconv(.winapi) c_int;
+    extern "kernel32" fn GetStdHandle(n: u32) callconv(.winapi) ?std.os.windows.HANDLE;
+    extern "c" fn _mkdir(path: [*:0]const u8) c_int;
+} else undefined;
+pub fn closeFd(fd: fd_t) c_int {
+    if (is_windows) return if (win_io.CloseHandle(fd) != 0) 0 else -1;
+    return std.posix.system.close(fd);
+}
+pub fn fdRead(fd: fd_t, buf: [*]u8, n: usize) isize {
+    if (is_windows) {
+        var got: u32 = 0;
+        if (win_io.ReadFile(fd, buf, @intCast(@min(n, 0x7fff_ffff)), &got, null) == 0) return -1;
+        return @intCast(got);
+    }
+    return std.c.read(fd, buf, n);
+}
+pub fn fdWrite(fd: fd_t, buf: [*]const u8, n: usize) isize {
+    if (is_windows) {
+        var got: u32 = 0;
+        if (win_io.WriteFile(fd, buf, @intCast(@min(n, 0x7fff_ffff)), &got, null) == 0) return -1;
+        return @intCast(got);
+    }
+    return std.c.write(fd, buf, n);
+}
+pub const FdErrno = enum { SUCCESS, AGAIN, INTR, OTHER };
+pub fn fdErrno(rc: isize) FdErrno {
+    if (rc >= 0) return .SUCCESS;
+    if (is_windows) return .OTHER;
+    return switch (std.posix.errno(rc)) {
+        .AGAIN => .AGAIN,
+        .INTR => .INTR,
+        else => .OTHER,
+    };
+}
+pub fn unlinkZ(path: [*:0]const u8) void {
+    if (is_windows) return;
+    _ = std.c.unlink(path);
+}
+fn mkdirZ(path: [*:0]const u8) c_int {
+    if (is_windows) return win_io._mkdir(path);
+    return std.c.mkdir(path, 0o755);
+}

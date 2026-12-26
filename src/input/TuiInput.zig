@@ -175,7 +175,7 @@ pub fn initAutoDetect() Self {
 
 /// Process a chunk of raw input bytes.
 /// Returns true if a detach was requested (caller should exit TUI mode).
-pub fn feed(self: *Self, bytes: []const u8, daemon_fd: std.posix.fd_t) bool {
+pub fn feed(self: *Self, bytes: []const u8, daemon_fd: compat.fd_t) bool {
     debugLog("feed: {d} bytes:", .{bytes.len});
     for (bytes) |b| debugLog(" {x:0>2}", .{b});
     debugLog("\n", .{});
@@ -401,7 +401,7 @@ pub fn feed(self: *Self, bytes: []const u8, daemon_fd: std.posix.fd_t) bool {
 
 /// Check if we have an incomplete escape sequence that has timed out.
 /// Call this from the poll loop when poll returns 0 (timeout).
-pub fn checkTimeout(self: *Self, daemon_fd: std.posix.fd_t) void {
+pub fn checkTimeout(self: *Self, daemon_fd: compat.fd_t) void {
     if (self.state == .escape) {
         const now = @as(i64, @intCast(@divFloor(compat.monotonicNow(), 1_000_000)));
         if (now - self.esc_timestamp > 50) {
@@ -591,7 +591,7 @@ pub fn beginRename(self: *Self, ws: u8, current: []const u8) void {
 }
 
 /// One byte into the rename prompt. Commits, cancels, or edits.
-fn feedRenameByte(self: *Self, b: u8, daemon_fd: std.posix.fd_t) void {
+fn feedRenameByte(self: *Self, b: u8, daemon_fd: compat.fd_t) void {
     switch (b) {
         0x0D, 0x0A => { // Enter — commit (empty clears the label)
             var payload: [2 + Workspace.max_label]u8 = undefined;
@@ -695,7 +695,7 @@ fn parseSgrMouse(_: *Self, params: []const u8, release: bool) Action {
     return .{ .mouse_click = .{ .col = col, .row = row, .button = button, .release = release } };
 }
 
-fn dispatchAction(self: *Self, action: Action, daemon_fd: std.posix.fd_t) void {
+fn dispatchAction(self: *Self, action: Action, daemon_fd: compat.fd_t) void {
     switch (action) {
         .command => |cmd| {
             const cmd_byte = [1]u8{@intFromEnum(cmd)};
@@ -788,10 +788,10 @@ pub fn consumeRenameRequest(self: *Self) bool {
 }
 
 test "TuiInput: Alt+Space opens leader; root 'd' detaches; descend dispatches" {
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     _ = std.c.pipe(@ptrCast(&fds));
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     var input = init();
     try std.testing.expect(!input.leaderActive());
@@ -808,10 +808,10 @@ test "TuiInput: Alt+Space opens leader; root 'd' detaches; descend dispatches" {
 // ── Tests ────────────────────────────────────────────────────────
 
 test "TuiInput: prefix+y raises a copy request" {
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     var input = init();
     try std.testing.expect(!input.consumeCopyRequest());
@@ -822,10 +822,10 @@ test "TuiInput: prefix+y raises a copy request" {
 }
 
 test "TuiInput: teruwm's modifyOtherKeys Ctrl+Shift+C raises a copy request" {
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     var input = init();
     _ = input.feed("\x1b[27;6;67~", fds[0]);
@@ -839,10 +839,10 @@ test "TuiInput: teruwm's modifyOtherKeys Ctrl+Shift+C raises a copy request" {
 }
 
 test "TuiInput: rename prompt edits, commits, and cancels" {
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     var input = init();
     input.beginRename(2, "old");
@@ -872,10 +872,10 @@ test "TuiInput: rename prompt edits, commits, and cancels" {
 }
 
 test "TuiInput: rename input is capped at Workspace.max_label" {
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     var input = init();
     input.beginRename(1, "");
@@ -905,10 +905,10 @@ test "TuiInput: ESC enters escape state" {
     var input = init();
 
     // Create a socketpair for the daemon fd
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // Feed ESC followed by 'j' (Alt+J = focus_next)
     _ = input.feed("\x1bj", fds[0]);
@@ -929,10 +929,10 @@ test "TuiInput: ESC enters escape state" {
 test "TuiInput: regular bytes forwarded as active_input" {
     var input = init();
 
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     _ = input.feed("hello", fds[0]);
 
@@ -947,10 +947,10 @@ test "TuiInput: regular bytes forwarded as active_input" {
 test "TuiInput: workspace switch" {
     var input = init();
 
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // Alt+3 = workspace 2 (0-indexed)
     _ = input.feed("\x1b3", fds[0]);
@@ -986,10 +986,10 @@ test "TuiInput: batched mouse events in one feed are all queued in order" {
     // EVERY event in order: the press anchors a selection, drag extends it, and
     // release copies — dropping any of them breaks selection or focus.
     var input = init();
-    var fds: [2]std.posix.fd_t = undefined;
+    var fds: [2]compat.fd_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) != 0) return;
-    defer _ = std.posix.system.close(fds[0]);
-    defer _ = std.posix.system.close(fds[1]);
+    defer _ = compat.closeFd(fds[0]);
+    defer _ = compat.closeFd(fds[1]);
 
     // press(0) → drag(32) → release, all in one read.
     _ = input.feed("\x1b[<0;50;20M\x1b[<32;60;20M\x1b[<0;60;20m", fds[0]);

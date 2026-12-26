@@ -25,7 +25,7 @@ const daemon_proto = @import("../server/protocol.zig");
 const mouse_report = @import("../input/mouse_report.zig");
 
 // SIGWINCH self-pipe — set by run() before installing the handler.
-var g_sigwinch_pipe: posix.fd_t = -1;
+var g_sigwinch_pipe: compat.fd_t = -1;
 
 /// Snapshot the input state the renderer needs. One helper so the initial
 /// render and the loop's renders can never drift apart — they did once, and a
@@ -50,21 +50,21 @@ fn sigwinchHandler(_: posix.SIG) callconv(.c) void {
 
 /// TUI multiplexer mode: full pane/workspace/layout rendered as ANSI
 /// to a terminal. Connects to a daemon over Unix socket. POSIX-only.
-pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: compat.fd_t) !void {
     // TUI daemon mode talks to a daemon over a Unix socket and
     // toggles termios for raw keystroke input. Windows never reaches
     // this path (Daemon.connectToSession only exists on POSIX), but
-    // the function must still type-check because posix.fd_t is
+    // the function must still type-check because compat.fd_t is
     // *anyopaque on Windows and stdin fd `0` is comptime_int.
     if (builtin.os.tag == .windows) return error.Unsupported;
 
-    defer _ = posix.system.close(sock);
+    defer _ = compat.closeFd(sock);
 
     common.out("[teru] TUI mode \xe2\x80\x94 attached to session\r\n");
 
     // Enter raw terminal mode
     var orig_termios: posix.termios = undefined;
-    const stdin_fd: posix.fd_t = if (builtin.os.tag == .windows) undefined else 0;
+    const stdin_fd: compat.fd_t = if (builtin.os.tag == .windows) undefined else 0;
     _ = std.c.tcgetattr(stdin_fd, &orig_termios);
     var raw = orig_termios;
     raw.iflag.ICRNL = false;
@@ -206,7 +206,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
     };
 
     // SIGWINCH wiring
-    var sigwinch_fds: [2]posix.fd_t = .{ -1, -1 };
+    var sigwinch_fds: [2]compat.fd_t = .{ -1, -1 };
     {
         var pipe_fds: [2]c_int = undefined;
         if (std.c.pipe(&pipe_fds) == 0) {
@@ -224,8 +224,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
         }
     }
     defer {
-        if (sigwinch_fds[0] != -1) _ = posix.system.close(sigwinch_fds[0]);
-        if (sigwinch_fds[1] != -1) _ = posix.system.close(sigwinch_fds[1]);
+        if (sigwinch_fds[0] != -1) _ = compat.closeFd(sigwinch_fds[0]);
+        if (sigwinch_fds[1] != -1) _ = compat.closeFd(sigwinch_fds[1]);
     }
 
     // Initial render
@@ -574,7 +574,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, sock: posix.fd_t) !void {
 /// Write `data` to one specific pane's PTY on the daemon (`.input` is
 /// pane_id-tagged, unlike `.active_input`) — the wheel targets the pane under
 /// the cursor, which need not be the focused one.
-fn sendPaneInput(sock: posix.fd_t, pane_id: u64, data: []const u8) void {
+fn sendPaneInput(sock: compat.fd_t, pane_id: u64, data: []const u8) void {
     var buf: [64]u8 = undefined;
     const payload = daemon_proto.encodePanePayload(pane_id, data, &buf) orelse return;
     _ = daemon_proto.sendMessage(sock, .input, payload);
