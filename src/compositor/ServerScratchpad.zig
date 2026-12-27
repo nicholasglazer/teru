@@ -19,6 +19,7 @@ const TerminalPane = @import("TerminalPane.zig");
 const NodeRegistry = @import("Node.zig");
 const Chrome = @import("Chrome.zig");
 const Focus = @import("ServerFocus.zig");
+const Layout = @import("ServerLayout.zig");
 const wlr = @import("wlr.zig");
 const Pane = teru.Pane;
 
@@ -248,6 +249,9 @@ fn focusScratchpad(server: *Server, tp: *TerminalPane) void {
 /// Reparents the scene buffer back into the scene root if it was
 /// parked — see hide() for why we can't just rely on set_enabled.
 fn show(server: *Server, slot: u16, ws: u8) void {
+    // Nothing tiles a scratchpad on purpose. If one is in a tiling list anyway,
+    // take it out, or that workspace keeps an empty tile for it.
+    _ = Layout.leaveTiling(server, slot);
     server.nodes.moveSlotToWorkspace(slot, ws);
     // Look up per-name rect: fraction-of-output-size, evaluated at
     // every show() so multi-monitor + resolution change Just Work.
@@ -260,6 +264,8 @@ fn show(server: *Server, slot: u16, ws: u8) void {
         rememberedRect(server, slot)
     else
         rectForName(server, name);
+    // Also positions a terminal's scene buffer; the reparent below keeps
+    // that position (the hidden tree sits at the root's origin).
     server.nodes.applyRect(slot, rect.x, rect.y, rect.w, rect.h);
 
     if (server.nodes.kind[slot] == .terminal) {
@@ -270,7 +276,6 @@ fn show(server: *Server, slot: u16, ws: u8) void {
             }
             tp.setVisible(true);
             tp.resize(rect.w, rect.h);
-            tp.setPosition(rect.x, rect.y);
             focusScratchpad(server, tp);
             tp.render();
         }
@@ -286,6 +291,8 @@ fn show(server: *Server, slot: u16, ws: u8) void {
 /// propagation, so the eDP-1 panel kept showing the last frame until
 /// something else forced a repaint.
 fn hide(server: *Server, slot: u16) void {
+    // Same as show(): a parked scratchpad must not hold a tile.
+    _ = Layout.leaveTiling(server, slot);
     server.nodes.moveSlotToWorkspace(slot, NodeRegistry.HIDDEN_WS);
     if (server.nodes.kind[slot] == .terminal) {
         const nid = server.nodes.node_id[slot];
@@ -348,19 +355,17 @@ fn spawn(server: *Server, name: []const u8, ws: u8) ?u16 {
 
     const tp = TerminalPane.createFloating(server, rows, cols, cfg) orelse return null;
 
-    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws) orelse {
+    const slot = server.nodes.addTerminal(server.zig_allocator, tp.node_id, ws, tp.scene_tree) orelse {
         tp.deinit(server.zig_allocator);
         server.zig_allocator.destroy(tp);
         return null;
     };
-    server.nodes.scene_tree[slot] = tp.scene_tree;
     server.nodes.floating[slot] = true;
     server.nodes.setScratchpad(slot, name);
     var auto_name_buf: [max_auto_name_len]u8 = undefined;
     const auto_name = std.fmt.bufPrint(&auto_name_buf, "scratch-{s}", .{name}) catch "scratch";
     server.nodes.setName(slot, auto_name);
 
-    tp.setPosition(rect.x, rect.y);
     server.nodes.applyRect(slot, rect.x, rect.y, rect.w, rect.h);
 
     // Register for PTY read polling.

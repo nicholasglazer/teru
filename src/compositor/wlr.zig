@@ -656,6 +656,9 @@ pub extern "wlroots-0.18" fn wlr_seat_keyboard_notify_clear_focus(seat: *wlr_sea
 pub extern "wlroots-0.18" fn wlr_scene_xdg_surface_create(parent: *wlr_scene_tree, surface: *wlr_xdg_surface) callconv(.c) ?*wlr_scene_tree;
 pub extern "wlroots-0.18" fn wlr_scene_subsurface_tree_create(parent: *wlr_scene_tree, surface: *wlr_surface) callconv(.c) ?*wlr_scene_tree;
 pub extern "wlroots-0.18" fn wlr_scene_node_set_position(node: *wlr_scene_node, x: c_int, y: c_int) callconv(.c) void;
+/// Layout coordinates of `node`: its position plus every ancestor's. Returns
+/// whether the node and all its ancestors are enabled.
+pub extern "wlroots-0.18" fn wlr_scene_node_coords(node: *wlr_scene_node, lx: *c_int, ly: *c_int) callconv(.c) bool;
 pub extern "wlroots-0.18" fn wlr_scene_node_set_enabled(node: *wlr_scene_node, enabled: bool) callconv(.c) void;
 pub extern "wlroots-0.18" fn wlr_xdg_toplevel_set_size(toplevel: *wlr_xdg_toplevel, width: u32, height: u32) callconv(.c) u32;
 pub extern "wlroots-0.18" fn wlr_xdg_toplevel_set_activated(toplevel: *wlr_xdg_toplevel, activated: bool) callconv(.c) u32;

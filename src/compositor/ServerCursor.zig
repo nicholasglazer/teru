@@ -36,6 +36,7 @@ const Scratchpad = @import("ServerScratchpad.zig");
 const XdgView = @import("XdgView.zig");
 const Focus = @import("ServerFocus.zig");
 const Chrome = @import("Chrome.zig");
+const Layout = @import("ServerLayout.zig");
 const ServerClipboard = @import("ServerClipboard.zig");
 
 // ── Signal handlers ──────────────────────────────────────────
@@ -586,9 +587,47 @@ fn readAltHeld(server: *Server) bool {
     return wlr.xkb_state_mod_name_is_active(xkb_st, wlr.XKB_MOD_NAME_ALT, wlr.XKB_STATE_MODS_EFFECTIVE) > 0;
 }
 
+pub const FloatRect = struct { x: i32, y: i32, w: u32, h: u32 };
+
+/// Where a tiled node goes when a Super+click floats it. A node with a tile
+/// rect floats in place, at the same position and size. A Super+click with
+/// no drag then changes nothing on screen, a resize grows or shrinks from the
+/// tile's own top-left corner, and a move carries the node from wherever the
+/// pointer grabbed it (the grab offsets are taken from this rect), so nothing
+/// jumps. Centring the tile on the pointer instead pushed most of a large
+/// tile off the output on the press. A node that has no size yet gets the
+/// default size, centred on the pointer and kept inside the output: a
+/// negative origin would push its border rects into the visible area and
+/// hang the float where no layout pass repairs it.
+pub fn autoFloatRect(
+    tile_x: i32,
+    tile_y: i32,
+    tile_w: u32,
+    tile_h: u32,
+    cx: f64,
+    cy: f64,
+    default_w: u32,
+    default_h: u32,
+    out_w: u32,
+    out_h: u32,
+) FloatRect {
+    if (tile_w > 0 and tile_h > 0) return .{ .x = tile_x, .y = tile_y, .w = tile_w, .h = tile_h };
+    const w: u32 = if (tile_w > 0) tile_w else default_w;
+    const h: u32 = if (tile_h > 0) tile_h else default_h;
+    return .{ .x = centredInside(cx, w, out_w), .y = centredInside(cy, h, out_h), .w = w, .h = h };
+}
+
+/// Start of a span of `len` centred on `c` and kept inside [0, extent]. A
+/// span longer than the extent starts at 0.
+fn centredInside(c: f64, len: u32, extent: u32) i32 {
+    const max_start: i64 = @max(0, @as(i64, extent) - @as(i64, len));
+    const start: i64 = @intFromFloat(c - @as(f64, @floatFromInt(len)) / 2.0);
+    return @intCast(std.math.clamp(start, 0, max_start));
+}
+
 /// Phase B — Super+click initiates move (LEFT) or resize (RIGHT) on
-/// the pane under the cursor. Auto-floats a still-tiled pane first
-/// so the drag starts under the cursor instead of snapping to center.
+/// the pane under the cursor. A still-tiled pane is floated in place
+/// first (autoFloatRect), so the drag starts from where the pane is.
 fn tryBeginFloatDrag(server: *Server, button: u32, cx: f64, cy: f64) bool {
     const nid: u64 = server.nodeAtPoint(cx, cy) orelse
         (if (server.focused_terminal) |tp|
@@ -601,26 +640,31 @@ fn tryBeginFloatDrag(server: *Server, button: u32, cx: f64, cy: f64) bool {
     const slot = server.nodes.findById(nid) orelse return false;
 
     if (!server.nodes.floating[slot]) {
-        const cur_w = server.nodes.width[slot];
-        const cur_h = server.nodes.height[slot];
-        const float_w: u32 = if (cur_w > 0) cur_w else server.wm_config.float_default_w;
-        const float_h: u32 = if (cur_h > 0) cur_h else server.wm_config.float_default_h;
-        // Clamp on-screen like the map-time float path: a negative origin
-        // pushes the window's border rects into the visible area and hangs
-        // the float where no layout pass will ever repair it.
-        const fx: i32 = @max(0, @as(i32, @intFromFloat(cx - @as(f64, @floatFromInt(float_w)) / 2.0)));
-        const fy: i32 = @max(0, @as(i32, @intFromFloat(cy - @as(f64, @floatFromInt(float_h)) / 2.0)));
+        const dims = server.activeOutputDims();
+        const r = autoFloatRect(
+            server.nodes.pos_x[slot],
+            server.nodes.pos_y[slot],
+            server.nodes.width[slot],
+            server.nodes.height[slot],
+            cx,
+            cy,
+            server.wm_config.float_default_w,
+            server.wm_config.float_default_h,
+            dims.w,
+            dims.h,
+        );
 
-        server.nodes.floating[slot] = true;
-        server.layout_engine.workspaces[server.layout_engine.active_workspace].removeNode(nid);
-        server.nodes.applyRect(slot, fx, fy, float_w, float_h);
+        // Out of the tiling list of whichever workspace holds it (not
+        // only the active one), border frame destroyed, the rest re-tiled.
+        _ = Layout.leaveTiling(server, slot);
+        // Moves what draws the node, a terminal's scene buffer included. For
+        // a terminal it used to move only the registry, so the pane stayed
+        // drawn at its tile while every mouse report was computed from the
+        // float position.
+        server.nodes.applyRect(slot, r.x, r.y, r.w, r.h);
         if (server.nodes.kind[slot] == .terminal) {
-            if (server.terminalPaneById(nid)) |tp| tp.resize(float_w, float_h);
+            if (server.terminalPaneById(nid)) |tp| tp.resize(r.w, r.h);
         }
-        // Leaving the tiled list drops the frame automatically: Chrome.derive
-        // answers "none" for a node not in node_ids, and the arrange below
-        // runs the chrome pass.
-        server.arrangeworkspace(server.layout_engine.active_workspace);
     }
 
     if (button == 272) { // BTN_LEFT: move
@@ -822,21 +866,41 @@ fn syncWsActiveIndex(ws: anytype, nid: u64) void {
 // that state, same shape as src/input/mouse.zig does for windowed
 // mode — just without the Multiplexer scaffolding.
 
-fn paneLocalCell(tp: anytype, cx: f64, cy: f64) struct { row: u16, col: u16 } {
-    // Convert output-space cursor coords to pane-local then to grid
-    // (row, col). renderer.padding is the 8 px content inset.
-    const slot_pos = tp.server.nodes.findById(tp.node_id) orelse return .{ .row = 0, .col = 0 };
-    const pane_x: i32 = tp.server.nodes.pos_x[slot_pos];
-    const pane_y: i32 = tp.server.nodes.pos_y[slot_pos];
-    const lx = @as(i32, @intFromFloat(cx)) - pane_x - @as(i32, @intCast(tp.renderer.padding));
-    const ly = @as(i32, @intFromFloat(cy)) - pane_y - @as(i32, @intCast(tp.renderer.padding));
-    const cw: i32 = @intCast(tp.renderer.cell_width);
-    const ch: i32 = @intCast(tp.renderer.cell_height);
-    const max_col: i32 = @as(i32, @intCast(tp.pane.grid.cols)) - 1;
-    const max_row: i32 = @as(i32, @intCast(tp.pane.grid.rows)) - 1;
-    const col: u16 = @intCast(@max(0, @min(@divTrunc(@max(0, lx), @max(1, cw)), max_col)));
-    const row: u16 = @intCast(@max(0, @min(@divTrunc(@max(0, ly), @max(1, ch)), max_row)));
+pub const Cell = struct { row: u16, col: u16 };
+
+/// The grid cell under output-space point (px, py) for a pane DRAWN with its
+/// top-left at (origin_x, origin_y). `pad` is the content inset inside the
+/// buffer. Points outside the grid clamp to its edge cells. Pure, so the
+/// arithmetic is testable without a scene.
+pub fn cellAt(px: i32, py: i32, origin_x: i32, origin_y: i32, pad: i32, cw: u32, ch: u32, cols: u16, rows: u16) Cell {
+    const lx = px - origin_x - pad;
+    const ly = py - origin_y - pad;
+    const max_col: i32 = @as(i32, cols) - 1;
+    const max_row: i32 = @as(i32, rows) - 1;
+    const cwi: i32 = @intCast(@max(1, cw));
+    const chi: i32 = @intCast(@max(1, ch));
+    const col: u16 = @intCast(@max(0, @min(@divTrunc(@max(0, lx), cwi), max_col)));
+    const row: u16 = @intCast(@max(0, @min(@divTrunc(@max(0, ly), chi), max_row)));
     return .{ .row = row, .col = col };
+}
+
+/// Output-space cursor coords to the pane's grid (row, col), measured from
+/// where the pane is drawn (TerminalPane.drawnOrigin, the scene buffer's own
+/// position), not from a copy of it. Every forwarded mouse report, the
+/// compositor's drag-select and the MCP wheel go through here.
+pub fn paneLocalCell(tp: anytype, cx: f64, cy: f64) Cell {
+    const origin = tp.drawnOrigin();
+    return cellAt(
+        @intFromFloat(cx),
+        @intFromFloat(cy),
+        origin.x,
+        origin.y,
+        @intCast(tp.renderer.padding),
+        tp.renderer.cell_width,
+        tp.renderer.cell_height,
+        tp.pane.grid.cols,
+        tp.pane.grid.rows,
+    );
 }
 
 /// Hand the wheel to the focused native pane's program when it owns the wheel
@@ -1030,8 +1094,8 @@ pub fn tickDragAutoScroll(server: *Server) void {
     // compositor selection that no unshifted click can ever clear.
     if (server.drag_reports_to_app) return;
 
-    const slot = server.nodes.findById(tp.node_id) orelse return;
-    const pane_y: i32 = server.nodes.pos_y[slot];
+    // Same origin as paneLocalCell: where the pane is drawn.
+    const pane_y: i32 = tp.drawnOrigin().y;
     const pad: i32 = @intCast(tp.renderer.padding);
     const cell_h: u32 = tp.renderer.cell_height;
     const rows: i32 = @intCast(tp.pane.grid.rows);
@@ -1261,13 +1325,11 @@ pub fn processCursorMotion(server: *Server, time: u32) void {
             if (server.nodes.findById(id)) |slot| {
                 const new_x: i32 = @intFromFloat(cx - server.grab_x);
                 const new_y: i32 = @intFromFloat(cy - server.grab_y);
-                // applyPosition also configures xwayland surfaces — the
+                // applyPosition moves what draws the node (window tree or
+                // terminal buffer) and configures xwayland surfaces — the
                 // X server must track the drag or X11 clients resolve
                 // pointer coords against a stale origin (offset clicks).
                 server.nodes.applyPosition(slot, new_x, new_y);
-                if (server.nodes.kind[slot] == .terminal) {
-                    if (server.terminalPaneById(id)) |tp| tp.setPosition(new_x, new_y);
-                }
             }
         }
         return;
@@ -1596,4 +1658,69 @@ test "shouldForwardMouse: buttons xterm cannot encode are never forwarded" {
     try std.testing.expect(shouldForwardMouse(M.normal, false, 274)); // BTN_MIDDLE
     try std.testing.expect(!shouldForwardMouse(M.normal, false, 275)); // BTN_SIDE
     try std.testing.expect(!shouldForwardMouse(M.normal, false, 276)); // BTN_EXTRA
+}
+
+test "cellAt: the cell under the pointer is measured from the drawn origin" {
+    // 8x16 cells, 8 px inset, 157x41 grid.
+    const at = struct {
+        fn f(px: i32, py: i32, ox: i32, oy: i32) Cell {
+            return cellAt(px, py, ox, oy, 8, 8, 16, 157, 41);
+        }
+    }.f;
+    // First cell starts at origin + inset.
+    try std.testing.expectEqual(Cell{ .row = 0, .col = 0 }, at(4 + 8, 24 + 8, 4, 24));
+    try std.testing.expectEqual(Cell{ .row = 0, .col = 1 }, at(4 + 8 + 8, 24 + 8, 4, 24));
+    try std.testing.expectEqual(Cell{ .row = 1, .col = 0 }, at(4 + 8, 24 + 8 + 16, 4, 24));
+    // The inset and anything left of / above the pane clamp to the first cell.
+    try std.testing.expectEqual(Cell{ .row = 0, .col = 0 }, at(4, 24, 4, 24));
+    try std.testing.expectEqual(Cell{ .row = 0, .col = 0 }, at(0, 0, 400, 300));
+    // Past the grid clamps to the last cell.
+    try std.testing.expectEqual(Cell{ .row = 40, .col = 156 }, at(5000, 5000, 0, 0));
+}
+
+test "cellAt: the same pointer gives a different cell for a different origin" {
+    // The live bug in numbers: a pane drawn at its tile (4,24) while the
+    // registry said (0,670). Measured from the registry, the report lands 41
+    // rows above the cell the pointer is over.
+    const drawn = cellAt(800, 900, 4, 24, 8, 8, 16, 317, 96);
+    const stale = cellAt(800, 900, 0, 670, 8, 8, 16, 317, 96);
+    try std.testing.expectEqual(Cell{ .row = 54, .col = 98 }, drawn);
+    try std.testing.expectEqual(Cell{ .row = 13, .col = 99 }, stale);
+    try std.testing.expectEqual(@as(u16, 41), drawn.row - stale.row);
+}
+
+test "autoFloatRect: a Super+click floats a tiled pane in place" {
+    // The owner's desktop: one full tile on a 2560x1600 output. A press near
+    // the bottom-right corner (the resize case) and one low in the pane (the
+    // live y=670 case) both leave the pane where it is. Centred on the
+    // pointer, the first put its top-left at (1224,764).
+    const tile = FloatRect{ .x = 4, .y = 24, .w = 2552, .h = 1552 };
+    for ([_][2]f64{ .{ 2500, 1540 }, .{ 1280, 1446 }, .{ 10, 30 } }) |p| {
+        try std.testing.expectEqual(tile, autoFloatRect(4, 24, 2552, 1552, p[0], p[1], 800, 600, 2560, 1600));
+    }
+}
+
+test "autoFloatRect: a node without a size is centred on the pointer inside the output" {
+    // 800x600 default on a 1280x720 output.
+    const at = struct {
+        fn f(cx: f64, cy: f64) FloatRect {
+            return autoFloatRect(0, 0, 0, 0, cx, cy, 800, 600, 1280, 720);
+        }
+    }.f;
+    try std.testing.expectEqual(FloatRect{ .x = 240, .y = 60, .w = 800, .h = 600 }, at(640, 360));
+    // Near the top-left: clamped at 0.
+    try std.testing.expectEqual(FloatRect{ .x = 0, .y = 0, .w = 800, .h = 600 }, at(100, 100));
+    // Near the bottom-right: clamped so the right and bottom edges stay on.
+    try std.testing.expectEqual(FloatRect{ .x = 480, .y = 120, .w = 800, .h = 600 }, at(1270, 710));
+    // Larger than the output: starts at 0.
+    try std.testing.expectEqual(
+        FloatRect{ .x = 0, .y = 0, .w = 2000, .h = 1000 },
+        autoFloatRect(9, 9, 0, 0, 1270, 710, 2000, 1000, 1280, 720),
+    );
+    // Only one dimension missing: that one takes the default, and the node
+    // is placed by the pointer rule.
+    try std.testing.expectEqual(
+        FloatRect{ .x = 0, .y = 120, .w = 400, .h = 600 },
+        autoFloatRect(50, 50, 400, 0, 100, 710, 800, 600, 1280, 720),
+    );
 }

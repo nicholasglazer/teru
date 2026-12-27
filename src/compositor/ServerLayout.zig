@@ -90,12 +90,10 @@ pub fn arrangeWorkspace(server: *Server, ws_index: u8) void {
                 const already = server.nodes.pos_x[slot] == 0 and server.nodes.pos_y[slot] == 0 and
                     server.nodes.width[slot] == fw and server.nodes.height[slot] == fh;
                 if (!already) {
+                    // applyRect also moves a terminal's scene buffer.
                     server.nodes.applyRect(slot, 0, 0, fw, fh);
                     if (server.nodes.kind[slot] == .terminal) {
-                        if (server.terminalPaneById(nid)) |tp| {
-                            tp.resize(fw, fh);
-                            tp.setPosition(0, 0);
-                        }
+                        if (server.terminalPaneById(nid)) |tp| tp.resize(fw, fh);
                     }
                 }
                 continue;
@@ -105,12 +103,13 @@ pub fn arrangeWorkspace(server: *Server, ws_index: u8) void {
             const gu16: u16 = @intCast(g);
             const rw: u16 = if (rects[i].width > gu16) rects[i].width - gu16 else rects[i].width;
             const rh: u16 = if (rects[i].height > gu16) rects[i].height - gu16 else rects[i].height;
+            // Stores the rect and moves what draws the node (a window's scene
+            // tree or a terminal's scene buffer) in one call.
             server.nodes.applyRect(slot, rx, ry, rw, rh);
 
             if (server.nodes.kind[slot] == .terminal) {
                 if (server.terminalPaneById(nid)) |tp| {
                     tp.resize(rw, rh);
-                    tp.setPosition(rx, ry);
                     // Force repaint so smart-border state (count change,
                     // solo ↔ shared) gets reflected even when the rect
                     // didn't change. Full-grid dirty is intentional —
@@ -145,40 +144,41 @@ pub fn arrangeWorkspaceSmooth(server: *Server, ws_index: u8) void {
 
     for (node_ids, 0..) |nid, i| {
         if (i >= rects.len) break;
+        const slot = server.nodes.findById(nid) orelse continue;
 
         // Keep the fullscreen node pinned to the whole output here too (a border
         // drag runs this path); mirrors arrangeWorkspace so the two never
         // disagree about the fullscreen window's geometry.
         const is_fullscreen_node = if (server.fullscreen_node) |fs| fs == nid else false;
+        var rx: i32 = 0;
+        var ry: i32 = 0;
+        var rw: u16 = undefined;
+        var rh: u16 = undefined;
         if (is_fullscreen_node) {
             const d = server.activeOutputDims();
-            const fw: u16 = @intCast(d.w);
-            const fh: u16 = @intCast(d.h);
+            rw = @intCast(d.w);
+            rh = @intCast(d.h);
+        } else {
+            rx = rects[i].x + hg;
+            ry = rects[i].y + hg;
+            const gu16: u16 = @intCast(g);
+            rw = if (rects[i].width > gu16) rects[i].width - gu16 else rects[i].width;
+            rh = if (rects[i].height > gu16) rects[i].height - gu16 else rects[i].height;
+        }
+
+        if (server.nodes.kind[slot] == .terminal) {
+            // applyRect stores the rect and moves the pane's scene buffer
+            // with it (a terminal has no client to configure). The grid keeps
+            // its size until arrangeWorkspace runs on release; until then the
+            // buffer is only scaled.
+            server.nodes.applyRect(slot, rx, ry, rw, rh);
             if (server.terminalPaneById(nid)) |tp| {
-                tp.setPosition(0, 0);
-                wlr.wlr_scene_buffer_set_dest_size(tp.scene_buffer, fw, fh);
+                wlr.wlr_scene_buffer_set_dest_size(tp.scene_buffer, rw, rh);
             }
-            if (server.nodes.findById(nid)) |slot| {
-                server.nodes.pos_x[slot] = 0;
-                server.nodes.pos_y[slot] = 0;
-                server.nodes.width[slot] = fw;
-                server.nodes.height[slot] = fh;
-            }
-            continue;
-        }
-
-        const rx = rects[i].x + hg;
-        const ry = rects[i].y + hg;
-        const gu16: u16 = @intCast(g);
-        const rw: u16 = if (rects[i].width > gu16) rects[i].width - gu16 else rects[i].width;
-        const rh: u16 = if (rects[i].height > gu16) rects[i].height - gu16 else rects[i].height;
-
-        if (server.terminalPaneById(nid)) |tp| {
-            tp.setPosition(rx, ry);
-            wlr.wlr_scene_buffer_set_dest_size(tp.scene_buffer, @intCast(rw), @intCast(rh));
-        }
-
-        if (server.nodes.findById(nid)) |slot| {
+        } else {
+            // Wayland windows: registry only during the drag. Their scene tree
+            // and client size follow on release, when arrangeWorkspace runs
+            // applyRect.
             server.nodes.pos_x[slot] = rx;
             server.nodes.pos_y[slot] = ry;
             server.nodes.width[slot] = rw;
@@ -196,13 +196,38 @@ pub fn arrangeWorkspaceSmooth(server: *Server, ws_index: u8) void {
 /// the focused node may be floating, and sinking it is exactly what
 /// the caller wants. Before this fix the action silently no-op'd on
 /// the very case it exists to handle.
+///
+/// A scratchpad stays a float: its key shows and hides it, so a tile for it
+/// would only appear by accident.
 pub fn sinkFocused(server: *Server) void {
     const nid: u64 = server.focusedNodeId() orelse return;
     const slot = server.nodes.findById(nid) orelse return;
     if (!server.nodes.floating[slot]) return;
+    if (server.nodes.getScratchpad(slot).len != 0) return;
     server.nodes.floating[slot] = false;
     server.layout_engine.workspaces[server.layout_engine.active_workspace].addNode(server.zig_allocator, nid) catch {};
     arrangeWorkspace(server, server.layout_engine.active_workspace);
+}
+
+/// Take a tiled node out of the tiling and mark it floating. Returns false
+/// when it was floating already.
+///
+/// The node is dropped from every workspace's tiling list, not only the
+/// active one's: a list that still names a node drawn elsewhere keeps an empty
+/// tile for it. Each workspace that held it is arranged again, and
+/// the chrome pass drops the tile border: Chrome.derive answers "none" for a node
+/// that is in no tiling list.
+pub fn leaveTiling(server: *Server, slot: u16) bool {
+    if (server.nodes.kind[slot] == .empty) return false;
+    if (server.nodes.floating[slot]) return false;
+    const nid = server.nodes.node_id[slot];
+    server.nodes.floating[slot] = true;
+    for (&server.layout_engine.workspaces, 0..) |*ws, i| {
+        if (std.mem.indexOfScalar(u64, ws.node_ids.items, nid) == null) continue;
+        ws.removeNode(nid);
+        arrangeWorkspace(server, @intCast(i));
+    }
+    return true;
 }
 
 /// Sink every floating node on the active workspace back into tiling.
@@ -214,6 +239,7 @@ pub fn sinkAllOnActiveWorkspace(server: *Server) void {
         if (server.nodes.kind[i] == .empty) continue;
         if (server.nodes.workspace[i] != ws_index) continue;
         if (!server.nodes.floating[i]) continue;
+        if (server.nodes.getScratchpad(@intCast(i)).len != 0) continue;
         const nid = server.nodes.node_id[i];
         server.nodes.floating[i] = false;
         server.layout_engine.workspaces[ws_index].addNode(server.zig_allocator, nid) catch continue;

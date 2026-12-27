@@ -744,7 +744,6 @@ fn parkRestoredScratchpad(server: *Server, tp: *TerminalPane, active_ws: u8, nam
             Scratchpad.rectForName(server, nm)
         else
             Scratchpad.defaultRect(server);
-        tp.setPosition(rect.x, rect.y);
         server.nodes.applyRect(slot, rect.x, rect.y, rect.w, rect.h);
     }
     if (server.getOrCreateHiddenTree()) |parked| tp.reparent(parked);
